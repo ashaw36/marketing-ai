@@ -1,0 +1,115 @@
+.kb-shell {
+  display:grid;
+  grid-template-columns:minmax(300px, 1fr) minmax(350px, 1.13fr);
+  gap:20px;
+  align-items:start;
+  color:var(--ink);
+  font-size:14px;
+}
+.kb-shell [hidden] {display:none !important}
+.kb-shell .card {min-width:0; padding:22px; margin:0; display:flex; flex-direction:column; gap:18px}
+.kb-shell .kb-chat,.kb-shell .kb-catalog {height:clamp(560px, calc(100dvh - 195px), 920px)}
+.kb-shell .kb-row,.kb-dialog header,.kb-dialog footer {display:flex; justify-content:space-between; align-items:center; gap:12px}
+.kb-shell :is(h3,h4,p),.kb-dialog h2 {margin:0}
+.kb-shell h3 {font-size:16px; display:inline-flex; align-items:center; line-height:1.5; gap:9px; font-weight:650}
+.kb-shell h4 {font-size:15px; line-height:1.65; font-weight:600}
+.kb-shell h3 svg {color:var(--primary); width:19px; height:19px}
+.kb-shell :is(button,.kb-mark,.kb-doc-icon,.kb-filter) svg,.kb-dialog button svg,.kb-shell .kb-note svg {
+  width:16px; height:16px; stroke-width:1.85; flex:none
+}
+.kb-shell button,.kb-dialog button {cursor:pointer; font:inherit; display:inline-flex; align-items:center; justify-content:center; gap:6px}
+.kb-shell button:disabled {cursor:default; opacity:.55}
+.kb-shell button:focus-visible {outline:2px solid var(--primary); outline-offset:2px}
+.kb-shell .kb-link,.kb-dialog .kb-link {
+  color:var(--primary); background:none; border:0; border-radius:6px; padding:5px 2px; font-weight:500; font-size:13px
+}
+.kb-shell .kb-link:hover,.kb-dialog .kb-link:hover {text-decoration:underline}
+.kb-shell .kb-total {font-size:12px; font-weight:500; background:#f0f4f3; border-radius:6px; padding:1px 7px; color:var(--muted)}
+.kb-shell .kb-filter {display:grid; grid-template-columns:minmax(0,1fr) minmax(96px,30%); gap:10px}
+.kb-shell .kb-filter div {position:relative; min-width:0}
+.kb-shell .kb-filter svg {position:absolute; top:50%; left:12px; transform:translateY(-50%); color:var(--muted)}
+.kb-shell .kb-filter input[type=search] {padding-left:35px}
+.kb-shell :is(input,textarea,select),.kb-dialog :is(input,textarea) {width:100%; min-width:0; font-size:14px; font-weight:400}
+.kb-shell textarea,.kb-dialog textarea {resize:vertical; line-height:1.75}
+.kb-shell .kb-filter :is(input,select) {height:39px}
+.kb-shell .kb-list,.kb-shell .kb-answer {flex:1; min-height:0; overflow-y:auto; scrollbar-width:thin; padding:2px 3px 2px 1px}
+.kb-shell .kb-list {padding-inline:0}
+.kb-shell .kb-item {
+  display:flex; justify-content:flex-start; text-align:left; gap:13px; background:none; border:none;
+  border-top:1px solid var(--line); padding:16px 8px; color:var(--ink); width:100%; border-radius:0
+}
+.kb-shell .kb-item:focus-visible {outline-offset:-2px}
+.kb-shell .kb-item:hover,.kb-shell .kb-ref:hover,.kb-shell .kb-prompt:hover {background:#f2f8f6}
+.kb-shell .kb-item > svg {margin-left:auto; color:var(--muted)}
+.kb-shell .kb-doc-icon,.kb-shell .kb-mark {display:grid; place-items:center; background:#e5f2ed; color:var(--primary); border-radius:11px; width:39px; height:42px; flex:none}
+.kb-shell .kb-doc-icon svg {width:20px; height:20px}
+.kb-shell .kb-info {display:flex; flex-direction:column; gap:5px; min-width:0; flex:1}
+.kb-shell .kb-info strong,.kb-shell .kb-excerpt {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.kb-shell .kb-info strong {font-weight:600}
+.kb-shell .kb-excerpt {font-size:13px; color:var(--muted)}
+.kb-shell .kb-meta,.kb-dialog .kb-meta {display:flex; align-items:center; flex-wrap:wrap; color:var(--muted); font-size:12px; gap:9px; line-height:1.6}
+.kb-shell .kb-tag,.kb-dialog .kb-tag {padding:2px 8px; background:#eaf5f1; color:var(--primary); border-radius:5px; font-size:12px; overflow-wrap:anywhere}
+.kb-shell .kb-more {display:flex; margin:10px auto}
+.kb-shell .kb-empty,.kb-shell .kb-welcome {display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:12px; padding:26px; min-height:92%}
+.kb-shell .kb-empty svg {color:#839d98; height:28px; width:28px; stroke-width:1.5}
+.kb-shell .kb-empty p,.kb-shell .kb-welcome p {color:var(--muted); line-height:1.75; font-size:13px; max-width:32em}
+.kb-shell .kb-mark {border-radius:17px; width:56px; height:56px; margin-bottom:4px}
+.kb-shell .kb-mark svg {width:27px; height:27px; stroke-width:1.7}
+.kb-shell .kb-prompts {display:flex; flex-direction:column; gap:8px; margin-top:5px; max-width:100%}
+.kb-shell .kb-prompt,.kb-shell .kb-ref {border:1px solid var(--line); background:#fff; border-radius:9px; text-align:left; padding:10px 12px; color:var(--primary); font-size:13px; overflow-wrap:anywhere; white-space:normal}
+.kb-shell .kb-answer {padding:4px}
+.kb-shell .kb-question {max-width:90%; width:fit-content; margin:0 0 16px auto; color:#124d43; background:#ebf6f1; padding:12px 15px; border-radius:14px 14px 4px; line-height:1.65; overflow-wrap:anywhere}
+.kb-shell .kb-body,.kb-dialog .kb-body {line-height:1.85; margin:12px 0 20px; font-size:14px; overflow-wrap:anywhere; white-space:pre-wrap}
+.kb-shell .kb-ref {display:flex; width:100%; margin-top:9px; flex-direction:column; align-items:stretch}
+.kb-shell .kb-ref span {color:var(--muted); font-size:12px; line-height:1.65}
+.kb-shell .kb-ask {border:1px solid #d5e0dd; padding:12px; background:#fbfcfc; border-radius:12px; display:grid; gap:8px}
+.kb-shell .kb-ask:focus-within {border-color:var(--primary); box-shadow:0 0 0 3px #11695b10}
+.kb-shell .kb-ask textarea {border:0; outline:0; background:none; box-shadow:none; padding:2px; min-height:65px; max-height:160px}
+.kb-shell .kb-small,.kb-dialog .kb-small {font-size:12px; line-height:1.6; color:var(--muted)}
+.kb-shell .kb-over,.kb-dialog .kb-over,.kb-dialog .kb-delete {color:#b4372b}
+.kb-dialog {
+  width:min(660px, 94vw); max-height:90dvh; padding:24px; background:white; border:1px solid var(--line);
+  color:var(--ink); border-radius:18px; overflow:auto; box-shadow:0 20px 65px #0e292d25
+}
+.kb-dialog::backdrop {background:#0c232a55; backdrop-filter:blur(2px)}
+.kb-dialog h2 {font-size:18px; font-weight:650; overflow-wrap:anywhere}
+.kb-dialog header {margin-bottom:18px}
+.kb-dialog footer {border-top:1px solid var(--line); padding-top:16px; justify-content:flex-end}
+.kb-dialog .kb-delete {margin-right:auto}
+.kb-dialog .kb-close {padding:6px; color:var(--muted)}
+.kb-dialog .kb-close svg {width:19px; height:19px}
+.kb-shell .kb-fields {display:grid; grid-template-columns:minmax(0,2.1fr) minmax(125px,.9fr); gap:12px}
+.kb-shell .kb-edit,.kb-shell .kb-work-form,.kb-shell .kb-result {display:flex; flex-direction:column; gap:12px}
+.kb-shell label,.kb-dialog label {display:flex; flex-direction:column; gap:8px; color:var(--ink); font-weight:550; font-size:13px}
+.kb-shell .kb-count {font-variant-numeric:tabular-nums; white-space:nowrap}
+.kb-shell .kb-tabs {display:flex; border-radius:10px; padding:4px; background:#f1f5f4; gap:5px}
+.kb-shell .kb-tabs button {font-size:14px; background:none; border:0; border-radius:7px; color:var(--muted); flex:1; padding:9px}
+.kb-shell .kb-tabs button[aria-pressed=true] {background:white; box-shadow:0 1px 5px #153b3620; color:var(--primary); font-weight:600}
+.kb-shell .kb-note {display:flex; align-items:flex-start; gap:8px; color:#617671; line-height:1.7; font-size:12px; margin:16px 0}
+.kb-shell .kb-note svg {margin-top:2px; color:var(--primary)}
+.kb-shell .kb-start {width:100%; min-height:42px}
+.kb-shell.kb-work {align-items:stretch}
+.kb-shell .kb-result,.kb-shell .kb-fill,.kb-shell .kb-output {flex:1}
+.kb-shell .kb-result .kb-welcome {flex:1}
+.kb-shell .kb-output {min-height:230px}
+.kb-shell .kb-topic {min-height:42px}
+.kb-shell .kb-spinner {display:inline-block; width:15px; height:15px; border-radius:50%; border:2px solid currentColor; border-top-color:transparent; animation:kb-spin .9s linear infinite}
+@keyframes kb-spin {to {transform:rotate(360deg)}}
+@media (max-width:1050px) {
+  .kb-shell {grid-template-columns:1fr}
+  .kb-shell .kb-catalog {height:auto; max-height:600px}
+  .kb-shell .kb-chat {height:600px}
+  .kb-shell .kb-empty {min-height:200px}
+  .kb-shell .kb-welcome {min-height:240px}
+}
+@media (max-width:600px) {
+  .kb-shell {gap:14px; grid-template-columns:minmax(0,1fr)}
+  .kb-shell .card {padding:16px; gap:13px}
+  .kb-shell .kb-fields {grid-template-columns:1fr}
+  .kb-dialog {padding:17px}
+  .kb-shell .kb-row,.kb-dialog footer {flex-wrap:wrap; gap:6px}
+  .kb-shell .kb-item {gap:9px; padding:13px 4px}
+  .kb-shell .kb-ask .kb-small {font-size:11px}
+  .kb-shell .kb-welcome {padding:18px 5px}
+  .kb-shell .kb-ask .btn {margin-left:auto}
+}

@@ -1,0 +1,58 @@
+.jw-ib .jw-ib-desk {
+  display:grid;
+  grid-template-columns:minmax(260px,30%) minmax(0,1fr);
+  height:clamp(530px, calc(100dvh - 295px), 960px);
+  min-width:0;
+  overflow:hidden;
+}
+.jw-ib-toolbar [data-enabled] {display:flex}
+.jw-ib .jw-ib-left,.jw-ib .jw-ib-right {min-height:0;min-width:0;display:flex;flex-direction:column}
+.jw-ib .jw-ib-left {border-right:1px solid var(--line)}
+.jw-ib .jw-ib-filter {padding:18px;display:grid;gap:12px;border-bottom:1px solid var(--line)}
+.jw-ib .jw-ib-filter label {display:flex;align-items:center;gap:5px;cursor:pointer}
+.jw-ib .jw-ib-list,.jw-ib .jw-ib-history {min-height:0;overflow:auto;flex:1;scrollbar-width:thin}
+.jw-ib .jw-ib-list {padding:8px}
+.jw-ib .jw-ib-item {
+  display:flex;gap:11px;width:100%;align-items:flex-start;padding:14px 12px;
+  margin-bottom:3px;text-align:left;border-radius:10px
+}
+.jw-ib .jw-ib-item:hover {background:#f4f8f6}
+.jw-ib .jw-ib-item[aria-pressed=true] {background:#e9f5ef}
+.jw-ib .jw-ib-item .row {flex-wrap:nowrap;gap:6px}
+.jw-ib .jw-ib-item .quiet {white-space:nowrap}
+.jw-ib .jw-ib-summary {display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.jw-ib .jw-ib-dot {border-radius:10px;padding:0 7px;background:var(--primary);color:#fff;font-size:11px;margin-left:auto}
+.jw-ib .jw-ib-right header {padding:16px 22px;border-bottom:1px solid var(--line)}
+.jw-ib .jw-ib-right header .summary {min-width:100px}
+.jw-ib .jw-ib-right header .quiet {margin-top:4px}
+.jw-ib .jw-ib-empty {min-height:100%;padding:24px;line-height:1.85}
+.jw-ib .jw-ib-history {background:#f8faf9;padding:20px 22px}
+.jw-ib .jw-ib-message {display:flex;align-items:flex-start;flex-direction:column;gap:5px;margin-bottom:16px}
+.jw-ib .jw-ib-bubble {
+  max-width:min(86%,58ch);padding:11px 15px;border:1px solid var(--line);background:white;
+  border-radius:4px 13px 13px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere
+}
+.jw-ib .jw-ib-ai,.jw-ib .jw-ib-staff {align-items:flex-end}
+.jw-ib .jw-ib-ai .jw-ib-bubble,.jw-ib .jw-ib-staff .jw-ib-bubble {border-radius:13px 4px 13px 13px}
+.jw-ib .jw-ib-ai .jw-ib-bubble {background:#e2f1e9;border-color:#d6e9de;color:#16483d}
+.jw-ib .jw-ib-staff .jw-ib-bubble {background:var(--primary);border-color:var(--primary);color:white}
+.jw-ib .jw-ib-auto {padding:18px 22px;text-align:center;border-top:1px solid var(--line)}
+.jw-ib .jw-ib-auto svg {margin-right:6px;color:var(--primary)}
+.jw-ib .jw-ib-compose {padding:12px 22px 16px;border-top:1px solid var(--line)}
+.jw-ib .jw-ib-compose textarea {min-height:75px;max-height:140px;padding:5px 0;border:0;box-shadow:none!important}
+.jw-ib .jw-ib-copy {display:flex;align-items:start;gap:9px;flex-wrap:wrap}
+.jw-ib .jw-ib-copy textarea {flex:1;min-width:min(180px,100%);font-size:12px;line-height:1.7;background:#f7faf9;resize:vertical}
+.jw-ib .jw-ib-copy textarea[rows="1"] {min-height:40px}
+.jw-ib .jw-ib-copy button {min-height:40px}
+.jw-ib .jw-ib-embed summary {cursor:pointer;color:var(--primary);font-size:13px}
+.jw-ib .jw-ib-embed > div {margin-top:12px}
+.jw-ib h3 svg {color:var(--primary)}
+@media (max-width:780px) {
+  .jw-ib .jw-ib-desk {height:auto;grid-template-columns:minmax(0,1fr)}
+  .jw-ib .jw-ib-left {border-right:0;border-bottom:1px solid var(--line)}
+  .jw-ib .jw-ib-list {max-height:270px;flex:auto}
+  .jw-ib .jw-ib-right:has(header) {height:clamp(470px,75dvh,760px)}
+  .jw-ib .jw-ib-right header,.jw-ib .jw-ib-filter,.jw-ib .jw-ib-history,.jw-ib .jw-ib-compose {padding:14px}
+  .jw-ib .jw-ib-right header .summary {flex-basis:100%}
+  .jw-ib .jw-ib-bubble {max-width:94%}
+}
