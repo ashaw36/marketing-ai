@@ -12,7 +12,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
  const button=(action,label,css='btn')=>`<button type="button" data-pro="${action}" class="${css}">${label}</button>`
  const budget=q=>`<span class="tag gray">团队今日检索 ${q.used} / ${q.limit} 次</span>`
  let index, id=0, tab='商机检索', page=1, q='', mode='', data, busy=false
- let selection=new Set()
+ let selection=new Set(), targetOwner=''
  root.className='prospect stack'
  function frame(html){
   root.innerHTML=`<div class="row between"><div class="tabs-flow">${['商机检索','成交话术'].map(t=>button(t,t,t===tab?'on':'')).join('')}</div>
@@ -20,7 +20,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
   icons()
  }
  function reset(){
-  page=1;q='';mode='';selection.clear()
+  page=1;q='';mode='';targetOwner='';selection.clear()
  }
  async function start(wanted){
   index=await read('')
@@ -101,7 +101,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
   <select aria-label="筛选商机" id="prospect-mode">${options({'':'全部',hot:'高意向',new:'待标注',yes:'有效',no:'无效',errors:'误判和漏判',blocked:'拒绝联系',imported:'已入库'},mode)}</select>${button('filter','筛选')}</div></div>
   ${items.length?`<div class="row inset"><label class="row"><input type="checkbox" id="prospect-all" ${refs.length===items.length?'checked':''}>本页全选</label>
    ${button('有效','标为有效','btn sm')}${button('无效','标为无效','btn sm')}${button('清除','清除标注','flat')}
-   ${admin?`<select aria-label="客户负责人" id="prospect-owner"><option value="">按默认规则分配</option>${options(Object.fromEntries(users.filter(u=>u.active).map(u=>[u.id,u.name])))}</select>`:''}
+   ${admin?`<select aria-label="客户负责人" id="prospect-owner"><option value="">按默认规则分配</option>${options(Object.fromEntries(users.filter(u=>u.active).map(u=>[u.id,u.name])),targetOwner)}</select>`:''}
    ${button('入库','有效商机入库（'+ready.length+'）','btn primary')}</div>
    <div class="hint">已选 ${refs.length} 条。仅已标注有效且未拒绝联系的记录可入库，联系方式授权另行核对。</div>
    ${items.map(r=>`<div class="job"><input type="checkbox" aria-label="选择商机 ${r.id}" data-candidate="${r.id}" ${selection.has(r.id)?'checked':''}>
@@ -189,7 +189,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
    const items=data.items.filter(r=>selection.has(r.id)&&(a!=='入库'||(r.label==='有效'&&!r.blocked&&!r.imported))).map(({id,version})=>({id,version}))
    if(!items.length)throw new Error(a==='入库'?'请先勾选并标注有效商机':'请勾选商机')
    const result=await send(path+'/review',{items,action:a,owner:$('#prospect-owner')?.value})
-   toast(a==='入库'?'已入库 '+result.added+' 条，跳过重复 '+result.skipped+' 条':'已更新标注')
+   toast(a==='入库'?'已入库 '+result.added+' 条，跳过重复 '+result.skipped+' 条':result.skipped?'已跳过拒绝联系的 '+result.skipped+' 条，其余标注已更新':'已更新标注')
    if(a==='入库')selection.clear()
    if(mode)page=1
    return load()
@@ -218,6 +218,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
  root.onchange=e=>{
   const el=e.target
   if(el.name==='source')sourceChanged()
+  if(el.id==='prospect-owner')targetOwner=el.value
   if(el.id==='prospect-switch'){el.dataset.id=el.value;act('open',el)}
   if(el.id==='prospect-all'){selection=new Set(el.checked?data.items.map(r=>r.id):[]);drawList()}
   if(el.dataset.candidate){selection[el.checked?'add':'delete'](Number(el.dataset.candidate));drawList()}

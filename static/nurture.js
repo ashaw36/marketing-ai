@@ -116,7 +116,7 @@ async function calls(page){
  <form class="stack" hidden id="n-call">
  ${select('记录来源','kind',['客户来电','人工回访','录音转写'].map(s=>option(s,s)).join(''))}
  <details><summary>上传录音转写</summary><div class="stack thin">
- <p class="hint">支持 WAV、M4A、MP3、MP4、OGG、FLAC、WebM，最长 15 分钟，最大 25 MB。使用已配置的转写服务处理，工作台不留存原始录音。</p>
+ <p class="hint">支持 WAV、M4A、MP3、MP4、OGG、FLAC、WebM，最长 15 分钟，最大 25 MB。本地中文识别，可能出现同音错字。工作台不留存原始录音。</p>
  <input type="file" aria-label="通话录音" accept=".mp3,.m4a,.mp4,.wav,.ogg,.webm,.flac">
  <label class="row"><input type="checkbox" name="consent">已取得录音和转写授权</label>
  <button class="btn" type="button" data-transcribe>${icon('audio-lines')}开始转写</button><p class="quiet" data-status role="status"></p></div></details>

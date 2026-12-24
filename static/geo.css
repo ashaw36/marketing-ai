@@ -1,0 +1,16 @@
+.geo-view {overflow-wrap:anywhere}
+.geo-view #geo-switch {width:auto;max-width:100%;font-weight:600}
+.geo-view .geo-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:14px}
+.geo-view .geo-rate {font-size:28px;font-weight:600;font-variant-numeric:tabular-nums}
+.geo-view .geo-bar {height:6px;border-radius:6px;overflow:hidden;background:#edf2f0}
+.geo-view .geo-bar i {display:block;height:100%;background:#419985;border-radius:inherit}
+.geo-view .geo-entry {border-top:1px solid var(--line);padding-top:13px}
+.geo-view .geo-entry summary {cursor:pointer;list-style:none}
+.geo-view .geo-entry summary:hover {color:var(--primary)}
+.geo-view .geo-preview {display:block;line-height:1.8;font-size:13px;margin-top:6px}
+.geo-view .geo-entry[open] .geo-preview {display:none}
+.geo-view .geo-entry[open] .inset {margin-top:12px}
+.geo-view .geo-entry summary .row::after {content:'展开';margin-left:auto;font-size:12px;color:var(--primary)}
+.geo-view .geo-entry[open] summary .row::after {content:'收起'}
+.geo-view input[type=file] {max-width:100%;font-size:13px}
+@media(max-width:1100px){.geo-view>.grid2,.geo-view #geo-filters {grid-template-columns:minmax(0,1fr)}}

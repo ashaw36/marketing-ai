@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from store import *
+import documents
 import local_model,security,crm,studio,delivery,inbox,re
 import wecom, contacts, amap, generations, operations
 
@@ -118,12 +119,12 @@ def overview(u=Depends(security.current)):
           'recent':allrows(c,'SELECT * FROM leads WHERE '+clause+' ORDER BY updated DESC,id DESC LIMIT 5',*args),
           'drafts':one(c,'SELECT count(*) n FROM drafts WHERE author=?',u['id'])['n'],
           'videos':one(c,"SELECT count(*) n FROM videos WHERE status='done' AND author=?",u['id'])['n'],
-          'docs':one(c,'SELECT count(*) n FROM docs')['n'],
+          'docs':len(documents.visible(c,u,metadata=True)),
           'pending':one(c,"SELECT count(*) n FROM jobs WHERE status='pending' AND (creator=? OR ?)",u['id'],int(u['role']=='admin'))['n']}
 @app.get('/health')
 def health():
     with db() as c:c.execute('SELECT 1')
-    return {'ok':True,'app':'jianwei'}
+    return {'ok':True,'app':'jianwei','version':release.VERSION}
 @app.get('/')
 def index():return FileResponse(BASE/'static'/'index.html')
 app.mount('/static',StaticFiles(directory=BASE/'static'),name='static')

@@ -456,6 +456,7 @@ def review(i: int, b: dict, u=Depends(current)):
     added = []
     with db(True) as c:
         p = fetch_plan(c, i, u)
+        rejected = 0
         for ref in items:
             if not isinstance(ref, dict):
                 fail('记录格式错误')
@@ -463,6 +464,9 @@ def review(i: int, b: dict, u=Depends(current)):
             if r['plan'] != i or r['version'] != ref.get('version'):
                 fail('商机记录已变化，请重新核对', 409)
             if action != '入库':
+                if action == '有效' and r['blocked']:
+                    rejected += 1
+                    continue
                 c.execute("""UPDATE prospect_candidates SET label=?,reviewer=?,version=version+1 WHERE id=?""",
                           ('' if action == '清除' else action, u['id'], r['id']))
                 continue
@@ -488,7 +492,7 @@ def review(i: int, b: dict, u=Depends(current)):
                 c.execute('UPDATE prospect_candidates SET lead=?,imported=1,version=version+1 WHERE id=?', (new, r['id']))
                 added.append(new)
         log(c, u, '商机复核 · '+action, f'{i} / {len(items)}')
-    return dict(added=len(added), skipped=len(items)-len(added) if action == '入库' else 0, ids=added)
+    return dict(added=len(added), skipped=len(items)-len(added) if action == '入库' else rejected, ids=added)
 
 
 def mask(text, customer):

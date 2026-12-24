@@ -3,7 +3,7 @@ import io, zipfile, math, wave, shutil, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, Depends,UploadFile,File,Form
 from fastapi.responses import FileResponse
-from pypdf import PdfReader
+import documents
 from docx import Document
 import intelligence, media_engine
 from store import *
@@ -32,11 +32,10 @@ def extract(file:UploadFile,u=Depends(current)):
             for table in d.tables:
                 parts.extend('  '.join(x.text for x in row.cells) for row in table.rows)
             text='\n'.join(parts)
-        elif ext=='.pdf':
-            pdf=PdfReader(io.BytesIO(raw))
-            if pdf.is_encrypted or len(pdf.pages)>120:fail('仅支持未加密且不超过 120 页的 PDF')
-            text='\n'.join(page.extract_text() or '' for page in pdf.pages)
-        else:fail('仅支持 TXT、MD、DOCX、PDF')
+        elif ext in ('.pdf','.xlsx','.pptx','.jpg','.jpeg','.png','.webp'):
+            import extraction
+            text=extraction.extract(raw,ext)
+        else:fail('仅支持 TXT、MD、DOCX、PDF、XLSX、PPTX 和图片')
     except HTTPException:raise
     except Exception:fail('文件解析失败，请检查内容与文件格式')
     if not text.strip():fail('没有可提取的文字，扫描件请先转文字')
@@ -44,7 +43,7 @@ def extract(file:UploadFile,u=Depends(current)):
 
 @router.get('/docs')
 def docs(u=Depends(current)):
-    with db() as c:return allrows(c,'SELECT * FROM docs ORDER BY id DESC')
+    with db() as c:return documents.visible(c,u)
 
 @router.post('/docs')
 def newdoc(b:dict,u=Depends(current)):return savedoc(None,b,u)
@@ -52,16 +51,7 @@ def newdoc(b:dict,u=Depends(current)):return savedoc(None,b,u)
 def savedoc(i:int,b:dict,u=Depends(current)):
     admin(u)
     with db(True) as c:
-        if i:get(c,'docs',i)
-        title=clean(b.get('title'),100,True)
-        values=(title,clean(b.get('body'),50000,True),clean(b.get('category'),24) or '其他',u['name'],now())
-        if i:
-            c.execute('UPDATE docs SET title=?,body=?,category=?,author=?,created=? WHERE id=?',(*values,i))
-        else:
-            i=c.execute('INSERT INTO docs(title,body,category,author,created) VALUES(?,?,?,?,?)',values).lastrowid
-        if one(c,'SELECT sum(length(body)) n FROM docs')['n']>3_000_000:fail('本地知识库容量为 300 万字，请归档过期文档')
-        log(c,u,'保存知识',i)
-        return {'id':i}
+        return documents.save(c,i,b,u)
 
 @router.delete('/docs/{i}')
 def delete_doc(i:int,u=Depends(current)):
@@ -81,18 +71,20 @@ def generate(b:dict,u=Depends(current)):
     with db() as c:
         docs=[]
         if kind=='knowledge':
-            docs=allrows(c,'SELECT id,title,body FROM docs')
+            docs=documents.visible(c,u)
         elif kind in ('sales','campaign','content','geo'):
             allowed=['公开客服','公开营销']
             if kind=='sales':allowed+=['产品','服务','常见问题','话术']
-            docs=allrows(c,'SELECT id,title,body FROM docs WHERE category IN ('+','.join('?' for _ in allowed)+')',*allowed)
+            docs=documents.visible(c,u if kind=='sales' else None,allowed)
         if kind=='sales':
             import sales_assist
             prompt,docs,opts = sales_assist.prepare_sales(c,u,prompt,docs,opts)
     if not model_slots.acquire(False):fail('生成队列已满，请稍后再试',429)
     try:answer=intelligence.generate(kind,prompt,docs,opts)
     finally:model_slots.release()
-    with db(True) as c:log(c,u,'生成 '+kind,answer['model'])
+    with db(True) as c:
+        log(c,u,'生成 '+kind,answer['model'])
+        if kind=='knowledge' and not answer.get('sources'):documents.gap(c,u,prompt)
     return answer
 
 @router.get('/drafts')

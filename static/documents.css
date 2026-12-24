@@ -1,0 +1,10 @@
+.jw-documents .jw-doc-grid{display:grid;gap:18px;align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(350px,100%),1fr))}
+.jw-documents details{border-top:1px solid #ebefed;padding:14px 0;overflow-wrap:anywhere}
+.jw-documents summary{cursor:pointer;line-height:2}
+.jw-documents summary span{margin-left:8px}
+.jw-documents form{align-items:end}
+.jw-documents .field{flex:1 1 155px;min-width:0}
+.jw-documents .doc-revs article{white-space:pre-wrap;max-height:320px;overflow:auto;margin:14px 0}
+.jw-documents article{overflow-wrap:anywhere}
+.jw-documents input,.jw-documents select{width:100%;min-width:0}
+.jw-documents .doc-list{max-height:620px;overflow:auto}

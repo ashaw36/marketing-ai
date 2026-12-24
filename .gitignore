@@ -5,6 +5,7 @@
 .venv/
 runtime/
 data/
+preview-data/
 backups/
 *.sqlite*
 *.db
@@ -21,6 +22,9 @@ qa/*
 !qa/browser_flows.py
 !qa/live.py
 !qa/package.py
+!qa/market_flows.py
+!qa/knowledge_flows.py
+!qa/release_parts.py
 *.zip
 *.zip.*
 *.part

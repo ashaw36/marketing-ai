@@ -13,7 +13,7 @@ const excerpt = (text, n) => {
 const maxPrompt = 10000
 const maxDoc = 50000
 const maxDraft = 40000
-const upload = '<input type="file" class="kb-file" accept=".txt,.md,.pdf,.docx" hidden>'
+const upload = '<input type="file" class="kb-file" accept=".txt,.md,.pdf,.docx,.xlsx,.pptx,.png,.jpeg,.jpg,.webp" hidden>'
 const uploadBtn = '<button class="kb-link kb-upload" type="button">'+icon('paperclip')+'导入文件</button>'+upload
 
 function waiting(button, title) {
@@ -37,8 +37,8 @@ function linkFile(area, target, options, onImported) {
     const f = file.files[0]
     file.value = ''
     if (!f) return
-    if (!/\.(txt|md|docx|pdf)$/i.test(f.name) || f.size >= 8*1024*1024 || !f.size) {
-      toast('请选择小于 8 MB 的非空 TXT、MD、DOCX 或 PDF 文件。','error')
+    if (!/\.(txt|md|docx|pdf|xlsx|pptx|png|jpe?g|webp)$/i.test(f.name) || f.size >= 8*1024*1024 || !f.size) {
+      toast('请选择小于 8 MB 的非空 TXT、MD、Office、PDF 或图片文件。','error')
       return
     }
     const done = waiting(open, '提取中')
@@ -102,9 +102,10 @@ function editDocument(parent, doc, options, reload, editing = false) {
         '<label>分类<input name="category" list="kb-categories" required maxlength="24">'+
         '<datalist id="kb-categories"><option>产品</option><option>公开营销</option><option>公开客服</option><option>话术</option><option>常见问题</option><option>制度</option><option>服务</option></datalist></label></div>'+
         '<div class="notice-box">「公开客服」可供访客直接查询。「公开营销」和「公开客服」用于创作与营销。「产品」「服务」「话术」「常见问题」也会用于销售回复草稿。其他分类仅供团队内部查阅。</div>'+
+        (options.release>=6?'<div class="kb-fields"><label>访问范围<select name="scope"><option value="team">企业全员</option><option value="unit">指定部门或岗位</option><option value="admin">仅管理员</option></select></label><label>部门或岗位<input name="unit" maxlength="40" placeholder="与资料管理中的分组一致"></label></div><label>截止时间，留空为长期<input type="datetime-local" name="expires"></label>':'')+
         '<div class="kb-row"><label for="kb-doc-body">资料正文</label>'+uploadBtn+'</div>'+
-        '<textarea id="kb-doc-body" name="body" required rows="12" placeholder="粘贴正文，或导入 TXT、MD、PDF、DOCX 文件（小于 8 MB）。"></textarea>'+
-        '<div class="kb-row kb-small"><span>知识库面向团队共享，请先移除个人隐私和敏感信息。</span><span class="kb-count"></span></div>'+
+        '<textarea id="kb-doc-body" name="body" required rows="12" placeholder="粘贴正文，或导入文本、Office、PDF 或图片（小于 8 MB）。"></textarea>'+
+        '<div class="kb-row kb-small"><span>请先移除个人隐私和敏感信息，核对访问范围。</span><span class="kb-count"></span></div>'+
         '<footer><button class="btn kb-cancel" type="button">取消</button>'+
         '<button class="btn primary" type="submit">'+icon('check')+(doc ? '保存修改':'确认入库')+'</button></footer></form>'
         :
@@ -140,6 +141,11 @@ function editDocument(parent, doc, options, reload, editing = false) {
     title.value = doc?.title || ''
     body.value = doc?.body || ''
     form.elements.namedItem('category').value = doc?.category || '产品'
+    if(options.release>=6){
+      form.elements.scope.value=doc?.scope||'team'
+      form.elements.unit.value=doc?.unit||''
+      if(doc?.expires)form.elements.expires.value=new Date((doc.expires-new Date(doc.expires*1000).getTimezoneOffset()*60)*1000).toISOString().slice(0,16)
+    }
     form.oninput = () => { dialog.dataset.dirty = 'true' }
     counter(body, find('.kb-count'), maxDoc)
     linkFile(form, body, options, name => { if (!title.value.trim()) title.value = name.slice(0, 100) })
@@ -148,7 +154,9 @@ function editDocument(parent, doc, options, reload, editing = false) {
       e.preventDefault()
       if (lock || find('.kb-upload').disabled) return
       const payload = Object.fromEntries(new FormData(form))
-      if (Object.values(payload).some(v => !v.trim())) return toast('请完整填写标题、分类和正文。','error')
+      if (doc) payload.version=doc.version
+      if(options.release>=6)payload.expires=payload.expires?Date.parse(payload.expires)/1000:0
+      if (['title','category','body'].some(k=>!payload[k].trim())) return toast('请完整填写标题、分类和正文。','error')
       lock = true
       const done = waiting(find('button[type=submit]'), '保存中')
       try {
@@ -169,6 +177,7 @@ function knowledge(area, options) {
   const {api, toast, user} = options
   const admin = user.role === 'admin'
   area.innerHTML = '<section class="card kb-catalog">'+
+    (options.release>=6?'<p class="hint">未命中资料时，问题前 300 字会记录到「资料管理」供本人和管理员复核。</p>':'')+
     '<div class="kb-row"><h3>'+icon('library')+'企业资料 <span class="kb-total"></span></h3>'+
     (admin ? '<button class="btn primary kb-add">'+icon('plus')+'新增资料</button>':'')+'</div>'+
     '<div class="kb-filter"><div>'+icon('search')+'<input type="search" aria-label="搜索资料" placeholder="搜索标题或正文"></div>'+

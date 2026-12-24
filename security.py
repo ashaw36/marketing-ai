@@ -9,7 +9,7 @@ hasher=PasswordHasher()
 router=APIRouter(prefix='/api')
 guard=Lock()
 attempts=defaultdict(deque)
-cookie='flow_sid'
+cookie='flow_preview' if os.getenv('FLOW_PREVIEW')=='1' else 'flow_sid'
 def throttle(key,limit,seconds):
     with guard:
         if len(attempts)>=4096:
@@ -43,7 +43,7 @@ def login_session(c,u,response):
 def session(request:Request):
     with db() as c:
         setup=not one(c,'SELECT id FROM users LIMIT 1')
-        result=dict(setup=setup,require_code=setup and bool(os.getenv('SETUP_CODE')),org=setting(c,'org'),user=None)
+        result=dict(preview=os.getenv('FLOW_PREVIEW')=='1',setup=setup,require_code=setup and bool(os.getenv('SETUP_CODE')),org=setting(c,'org'),user=None)
         if not setup:
             try:u=current(request)
             except HTTPException:return result

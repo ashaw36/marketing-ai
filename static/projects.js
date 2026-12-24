@@ -62,7 +62,7 @@ export async function projects(root, {api, esc, icons, icon, fmt, toast, go, par
         <label class="field">参考视频<select id="prj-reference"></select></label>
         <p class="hint">先在剪辑工程上传授权视频。分析前 180 秒的镜头变化，也可只输入以下文字。</p>
         <label class="field">参考口播<textarea id="prj-text" maxlength="10000" placeholder="可粘贴口播或转写文本"></textarea></label>
-        <label class="row hint"><input type="checkbox" id="prj-asr">留空时用已配置的转写服务识别口播。音频将提交到该服务。</label>
+        <label class="row hint"><input type="checkbox" id="prj-asr">口播留空时，使用本机离线中文模型识别音轨，最长 15 分钟。</label>
         <label class="field">同账号作品标题<textarea id="prj-titles" maxlength="5000" placeholder="每行一个标题，最多 30 条"></textarea></label>
         <label class="row hint"><input type="checkbox" id="prj-consent">我有权分析所选视频和文本</label>
         ${button('analyze','分析参考内容','scan-line','','btn primary')}

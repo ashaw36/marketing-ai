@@ -85,7 +85,9 @@ class ProspectTests(unittest.TestCase):
         p.local(i, dict(text='@A：不要再联系\n@A：想了解'), self.admin)
         row = self.detail(i)['items'][0]
         self.assertEqual((row['score'],row['blocked'],row['label']), (0,1,''))
-        p.review(i, dict(action='有效',items=[row]), self.admin)
+        result = p.review(i, dict(action='有效',items=[row]), self.admin)
+        self.assertEqual(result['skipped'], 1)
+        self.assertEqual(self.detail(i)['items'][0]['label'], '')
         with self.assertRaises(HTTPException):
             p.review(i, dict(action='入库',items=self.detail(i)['items']), self.admin)
 

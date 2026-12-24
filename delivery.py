@@ -74,6 +74,8 @@ def create_jobs(b:dict,u=Depends(current)):
             v=get(c,'videos',video_id)
             check_owner(u,v['author'])
             if v['status']!='done':fail('成片未就绪')
+            import avatars
+            avatars.check_publish(c,video_id)
         for a in accounts:
             account=get(c,'accounts',a)
             if kind=='avatar' and account['channel']!='数字人':fail('请选择数字人服务账号')
@@ -93,6 +95,9 @@ def create_jobs(b:dict,u=Depends(current)):
     return {'ids':result}
 
 def verify_job(c,j):
+    if j['video_id']:
+        import avatars
+        avatars.check_publish(c,j['video_id'])
     if not get(c,'users',j['creator'])['active']:fail('创建人已停用')
     if release.LEVEL>=5:
         import nurture

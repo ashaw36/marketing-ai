@@ -1,6 +1,7 @@
 """Sales assistance for the current workspace, without global connection state."""
 import re
 import sqlite3
+import documents
 from store import (admin, allrows, clean, fail, get, lead, log, now, number,
                    one, setting, setting_set, task)
 from intelligence import _retrieve, _terms, score_lead, _STOP, _NO, _CONCEPTS
@@ -40,7 +41,7 @@ def agent_options(c):
 def catalog(c, u):
     admin(u)
     profiles = allrows(c, 'SELECT * FROM sales_agents ORDER BY id')
-    sources = allrows(c, 'SELECT id,title,category FROM docs ORDER BY id DESC')
+    sources = documents.visible(c,u,metadata=True)
     docs = [row for row in sources if row['category'] in SALES_CATEGORIES]
     for a in profiles:
         a['docs'] = [r['doc'] for r in allrows(c, 'SELECT doc FROM sales_sources WHERE agent=?', a['id'])]
@@ -60,7 +61,7 @@ def save_agent(c, u, b, agent_id=None):
     site = int(setting(c, SITE, '0'))
     has_public = False
     for doc in docs:
-        source = one(c, 'SELECT category FROM docs WHERE id=?', doc)
+        source = one(c, 'SELECT category FROM docs d WHERE id=? AND '+documents.active(), doc)
         if not source or source['category'] not in SALES_CATEGORIES:
             fail('部分资料已删除或不在销售可用范围，请刷新。', 409)
         has_public |= source['category'] == '公开客服'
@@ -101,7 +102,7 @@ def website_agent(c, u, b):
     if agent_id:
         get(c, 'sales_agents', agent_id)
         if not one(c, """SELECT 1 FROM sales_sources s JOIN docs d ON d.id=s.doc
-                         WHERE agent=? AND d.category='公开客服'""", agent_id):
+                         WHERE agent=? AND d.category='公开客服' AND """+documents.active(), agent_id):
             fail('接待官网访客需要至少一份「公开客服」资料。')
     setting_set(c, SITE, str(agent_id))
     # A new product selection invalidates the old conversational topic.
@@ -280,7 +281,8 @@ def public_reply(c, thread_id, question):
     if _HANDOFF.search(question) or _STOP.search(question):
         return None
     site = int(setting(c, SITE, '0'))
-    docs = allrows(c, """SELECT d.id,d.title,d.body FROM docs d WHERE d.category='公开客服'
+    docs = allrows(c, """SELECT d.id,d.title,d.body FROM docs d WHERE d.category='公开客服' AND """+documents.active()+"""
+        AND NOT EXISTS(SELECT 1 FROM doc_policies p WHERE p.doc=d.id AND p.scope<>'team')
         AND (?=0 OR EXISTS(SELECT 1 FROM sales_sources s WHERE s.doc=d.id AND s.agent=?)) ORDER BY d.id""",
                    site, site)
     if not docs:

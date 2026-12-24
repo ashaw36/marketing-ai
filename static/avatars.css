@@ -1,0 +1,14 @@
+.av-content .av-profiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:12px;margin-top:14px;max-height:300px;overflow:auto}
+.av-content .av-profiles article{border:1px solid var(--line);border-radius:11px;padding:13px;display:grid;gap:6px;min-width:0}
+.av-content .av-row{border-top:1px solid var(--line);padding:16px 0;display:grid;gap:8px}
+.av-content .av-row:last-child{padding-bottom:0}
+.av-content .av-row summary{color:var(--primary);cursor:pointer;font-size:12px}
+.av-content .hint,.av-content .notice-box,.av-content strong,.av-dialog h3{overflow-wrap:anywhere;white-space:pre-wrap}
+.av-content input[type="file"]{min-width:0;width:100%;font-size:13px}
+.av-content input[type="file"]::file-selector-button{background:#ecf6f2;border:none;border-radius:8px;color:#145847;padding:10px;cursor:pointer}
+.av-content #av-consent{flex:1}
+.av-content .av-dialog{width:min(92vw,530px);padding:20px;border:0;border-radius:16px;color:inherit}
+.av-content .av-dialog::backdrop{background:#0d2326a6}
+.av-content .av-dialog video{width:100%;max-height:41vh;background:#112120;border-radius:10px}
+.av-content .av-dialog form{margin-top:15px;gap:12px}
+.av-content .av-dialog .notice-box{max-height:180px;overflow:auto}

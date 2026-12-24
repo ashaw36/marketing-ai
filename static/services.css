@@ -1,0 +1,22 @@
+.services{overflow-wrap:anywhere}
+.services .sv-layout{display:grid;grid-template-columns:minmax(290px,.8fr) minmax(0,1.65fr);gap:18px;align-items:start}
+.services .sv-list{max-height:62vh;overflow:auto;scrollbar-width:thin}
+.services .t-row{padding:12px 9px}
+.services .sv-active{background:var(--mint);border-radius:9px;color:var(--primary)}
+.services .sv-card{border:1px solid var(--line);padding:13px 15px;border-radius:10px}
+.services summary{color:var(--primary);font-weight:550;cursor:pointer}
+.services details[open]>summary{margin-bottom:14px}
+.services .sv-text,.services .sv-analysis{max-height:360px;overflow:auto;font-size:13px}
+.services .sv-event{display:grid;gap:8px;padding:15px 0;border-top:1px solid var(--line)}
+.services .sv-event .copy-text{font-size:13px}
+.services .sv-source{padding:4px 0;font-size:13px}
+.services .sv-source svg{width:15px}
+.services input,.services select,.services textarea{min-width:0;max-width:100%}
+.services [data-panel] .empty-flow{min-height:275px}
+.services [data-panel] .empty-flow p{max-width:370px}
+.services [data-panel] .empty-flow button{margin-top:8px}
+.services .sv-layout>*{min-width:0}
+.services .sv-layout .row>label{min-width:0}
+.services input[type=file]{line-height:2}
+@media(max-width:900px){.services .sv-layout{grid-template-columns:minmax(0,1fr)}.services .sv-list{max-height:235px}.services [data-panel]{scroll-margin:14px}}
+@media(max-width:560px){.services .tabs-flow{width:100%;display:grid;grid-template-columns:repeat(2,1fr)}.services .sv-card{padding:11px}.services .sv-layout{gap:12px}}

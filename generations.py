@@ -122,8 +122,8 @@ def run_task(row,stop):
     if not active(i):
         raise RuntimeError('任务已取消或成员已停用。')
     with db() as c:
-        docs = [] if row['kind']=='benchmark' else allrows(c,
-            "SELECT id,title,body FROM docs WHERE category IN ('公开营销','公开客服')")
+        import documents
+        docs = [] if row['kind']=='benchmark' else documents.visible(c)
     args = (row['kind'],row['prompt'],docs,json.loads(row['opts']))
     if row['destination']=='rules':
         return json.dumps(intelligence.generate(*args),ensure_ascii=False)
