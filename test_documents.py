@@ -85,7 +85,7 @@ class DocumentTests(unittest.TestCase):
             self.assertIn('企业知识库',extraction.extract(raw.getvalue(),'.'+ext.lower()))
 
     def test_sequential_migrations_and_restore(self):
-        for version in range(2,7):
+        for version in range(2,release.LEVEL+1):
             with patch.object(release,'LEVEL',version),patch.object(store,'ROOT',self.base/'migrations'):
                 store.initialize()
                 with store.db(True) as c:

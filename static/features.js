@@ -3,7 +3,7 @@ const features=[
  [1,'video','projects','视频工程','clapperboard','管理素材、分析对标内容，编辑和批量导出分镜',4],
  [1,'publish','publishing','发布账号','radio','绑定开放平台授权，核对账号与作品状态',4],
  [2,'campaign','nurture','客户运营','chart-column','安排分群跟进与通话，核对渠道成本和成交效果',5],
- [1,'projects','avatars','数字人口播','user-round','核对形象和语音授权，管理渲染任务与成片',6],
+ [1,'projects','avatars','数字人口播','user-round','用真人视频或照片制作口播，添加字幕与品牌画面',6],
  [1,'publishing','geo','品牌追踪','chart-line','追踪问题、发布记录和回答中的品牌提及',6],
  [3,'knowledge','documents','资料管理','folders','管理资料可见范围、有效期、版本和知识缺口',6],
  [3,'legal','services','招聘与法务','briefcase-business','跟进候选人，留存合同依据与复核意见',6],

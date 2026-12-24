@@ -31,6 +31,12 @@ typing-extensions==4.16.0
 typing-inspection==0.4.5
 uvicorn==0.55.0
 numpy==2.5.3
+opencv-python-headless==4.13.0.92
+alibabacloud-oss-v2==1.4.2
+crcmod-plus==2.3.7
+requests==2.34.2
+charset-normalizer==3.5.3
+urllib3==2.8.1
 sherpa-onnx==2.0.4
 sherpa-onnx-core==2.0.4
 twilio==9.14.1

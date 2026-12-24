@@ -65,6 +65,7 @@ export function writing(root,ctx){
   (job.sources.length?'<details class="inset"><summary>参考资料 · '+job.sources.length+'</summary>'+job.sources.map(s=>'<p class="hint"><strong>'+esc(s.title)+'</strong> '+esc(s.snippet)+'</p>').join('')+'</details>':'')+
   '<p class="quiet">请检查事实、报价和使用权。保存到文稿库后可跨会话使用。</p><div class="row"><button class="btn primary" data-op="save">'+icon('save')+'保存文稿</button>'+
   (['content','benchmark'].includes(kind)?'<button class="btn" data-op="video">'+icon('video')+'制作视频</button>':'')+
+  (ctx.release>=7&&ctx.user.role==='admin'&&['content','benchmark'].includes(kind)?'<button class="btn" data-op="presenter">'+icon('user-round')+'数字人口播</button>':'')+
   '<button class="btn" data-op="send">'+icon('send')+(kind==='campaign'?'创建触达':'发布排期')+'</button><button class="flat" data-op="txt">导出 TXT</button></div>'
   result.querySelector('textarea').oninput=e=>{job.result=e.target.value}
   result.querySelector('input').oninput=e=>{job.title=e.target.value}
@@ -96,13 +97,14 @@ export function writing(root,ctx){
    try{await api('/drafts',{method:'POST',body:{kind,title,body:text}});toast('已保存至我的文稿')}
    catch(err){toast(err.message,'error')}finally{b.disabled=false}
   }else if(b.dataset.op==='send')send(kind,text,title,go)
+  else if(b.dataset.op==='presenter')go('avatars',{title,script:section(text,'口播')||text})
   else if(b.dataset.op==='video')go('video',{title,script:section(text,'口播')||text})
   else saveFile(title,text)
  }
  draw()
  return ()=>{clearInterval(timer);if(job.draw===draw)job.draw=null}
 }
-export async function library(root,{api,icons,icon,go,esc,toast,fmt,jump}){
+export async function library(root,{release,user,api,icons,icon,go,esc,toast,fmt,jump}){
  const items=await api('/drafts')
  let selected=items[0],filter=''
  function paint(){
@@ -110,7 +112,7 @@ export async function library(root,{api,icons,icon,go,esc,toast,fmt,jump}){
   if(!filtered.includes(selected))selected=filtered[0]
   root.innerHTML='<div class="split"><section class="card pad stack"><div class="row between"><h3>已保存 · '+items.length+'</h3>'+jump('create','新建文稿','plus',{},'s-link')+'</div><input type="search" value="'+esc(filter)+'" placeholder="搜索文稿标题或正文" aria-label="搜索文稿"><div style="max-height:65vh;overflow:auto">'+(filtered.map(x=>'<button class="t-row" data-id="'+x.id+'" style="padding:12px 7px;'+(selected===x?'background:#eff7f2;border-radius:8px':'')+'"><div class="summary"><div class="ellipsis"><strong>'+esc(x.title)+'</strong></div><span class="quiet">'+esc(labels[x.kind]||'文稿')+' · '+fmt(x.created)+'</span></div>'+icon('chevron-right')+'</button>').join('')||'<div class="empty-flow">暂无符合条件的文稿</div>')+'</div></section>'+
   (selected?'<section class="card pad stack"><div class="row between"><span class="tag">'+esc(labels[selected.kind])+'</span><button class="flat danger" data-act="delete">'+icon('trash-2')+'删除</button></div><input maxlength="100" aria-label="文稿标题" id="dt" value="'+esc(selected.title)+'"><textarea class="writing" maxlength="40000">'+esc(selected.body)+'</textarea><div class="row"><button class="btn primary" data-act="save">另存新稿</button><button class="btn" data-act="txt">导出 TXT</button>'+
-  (['hr','legal','call'].includes(selected.kind)?'':'<button class="btn" data-act="video">制作视频</button><button class="btn" data-act="send">'+(selected.kind==='campaign'?'创建触达':'发布排期')+'</button>')+'</div></section>':'<div class="card empty-flow">'+icon('files')+'<strong>保存后随时继续</strong>这里仅展示你的个人文稿。'+jump('create','创建内容','sparkles')+'</div>')+'</div>'
+  (['hr','legal','call'].includes(selected.kind)?'':(release>=7&&user.role==='admin'?'<button class="btn" data-act="presenter">数字人口播</button>':'')+'<button class="btn" data-act="video">制作视频</button><button class="btn" data-act="send">'+(selected.kind==='campaign'?'创建触达':'发布排期')+'</button>')+'</div></section>':'<div class="card empty-flow">'+icon('files')+'<strong>保存后随时继续</strong>这里仅展示你的个人文稿。'+jump('create','创建内容','sparkles')+'</div>')+'</div>'
   const search=root.querySelector('input')
   search.oninput=()=>{filter=search.value;paint();let next=root.querySelector('input');next.focus();next.setSelectionRange(filter.length,filter.length)}
   icons()
@@ -124,6 +126,7 @@ export async function library(root,{api,icons,icon,go,esc,toast,fmt,jump}){
   try{
    switch(b.dataset.act){
     case 'txt':return saveFile(title,txt)
+    case 'presenter':return go('avatars',{title,script:section(txt,'口播')||txt})
     case 'video':return go('video',{title,script:section(txt,'口播')||txt})
     case 'send':return send(selected.kind,txt,title,go)
     case 'save':b.disabled=true;await api('/drafts',{method:'POST',body:{kind:selected.kind,title,body:txt}});toast('已保存新稿');return go('library')

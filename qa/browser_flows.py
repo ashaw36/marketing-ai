@@ -4,25 +4,16 @@ Requires Playwright and Edge on the developer machine. The product itself
 does not depend on these tools. No production database or browser profile.
 """
 import io
-import os
 import re
 import secrets
-import socket
-import subprocess
-import tempfile
-import time
-import urllib.request
-from pathlib import Path
 
 from PIL import Image
 from playwright.sync_api import sync_playwright, expect
 
-APP = Path(__file__).resolve().parents[1]
-PORT = 18768
-URL = f"http://127.0.0.1:{PORT}"
+from market_flows import test_service
 
 
-def run_flows(page):
+def run_flows(page, URL):
     find = page.locator
     password = secrets.token_urlsafe(20)
     problems = []
@@ -231,50 +222,19 @@ def run_flows(page):
 
 
 def main():
-    with socket.socket() as check:
-        check.bind(("127.0.0.1", PORT))
-    with tempfile.TemporaryDirectory(prefix="flow-edge-") as tmp:
-        env = dict(os.environ, FLOW_DATA=tmp, FLOW_LOCAL="0", FLOW_WORKER="0", PORT=str(PORT),
-                   AI_BASE_URL="", AI_API_KEY="", AI_MODEL="", SETUP_CODE="", COOKIE_SECURE="0",
-                   DELIVERY_URL="", FLOW_WEBHOOK_SECRET="", AMAP_KEY="", SOCIAL_SEARCH_URL="",
-                   SOCIAL_SEARCH_TOKEN="", COMPANY_SEARCH_URL="", COMPANY_SEARCH_TOKEN="",
-                   WECOM_KF_ENABLED="0", WECOM_CORP_ID="", WECOM_CONTACT_SECRET="", FLOW_BACKUP_DIR="",
-                   PYTHON_DOTENV_DISABLED="1")
-        python = APP / "runtime/python.exe"
-        if not python.is_file():
-            python = APP / ".venv/Scripts/python.exe"
-        service = subprocess.Popen([str(python), "-B", "-X", "utf8", "launch.py", "--no-open"],
-                                   cwd=APP, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with test_service() as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", headless=True)
         try:
-            local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            for _ in range(100):
-                if service.poll() is not None:
-                    raise RuntimeError("Temporary service exited")
-                try:
-                    with local.open(URL + "/health", timeout=1) as response:
-                        if response.status == 200 and (Path(tmp) / "flow.sqlite3").is_file():
-                            break
-                except OSError:
-                    time.sleep(.25)
-            else:
-                raise RuntimeError("Temporary service not ready")
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(channel="msedge", headless=True)
-                try:
-                    context = browser.new_context(viewport={"width": 1440, "height": 915}, locale="zh-CN",
-                                                  service_workers="block")
-                    context.route("**/*", lambda route: route.continue_()
-                                  if route.request.url.startswith(URL + "/") else route.abort())
-                    run_flows(context.new_page())
-                finally:
-                    browser.close()
-        finally:
-            (Path(tmp) / "shutdown.request").touch()
+            context = browser.new_context(viewport={"width": 1440, "height": 915}, locale="zh-CN",
+                                          service_workers="block")
+            context.route("**/*", lambda route: route.continue_()
+                          if route.request.url.startswith(url + "/") else route.abort())
             try:
-                service.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                service.wait()
+                run_flows(context.new_page(), url)
+            finally:
+                context.close()
+        finally:
+            browser.close()
 
 
 if __name__ == "__main__":

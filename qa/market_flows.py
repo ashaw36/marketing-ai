@@ -22,8 +22,47 @@ PHONE = {'width': 390, 'height': 825}
 
 
 @contextmanager
+def _workspace():
+    """Wait for Windows to release recently closed SQLite and video handles."""
+    folder = tempfile.TemporaryDirectory(prefix='jianwei-market-')
+    try:
+        yield folder.name
+    finally:
+        deadline = time.monotonic()+20
+        while True:
+            try:
+                folder.cleanup()
+                break
+            except PermissionError as exc:
+                if getattr(exc,'winerror',None) not in (5,32,33) or time.monotonic()>=deadline:
+                    raise
+                time.sleep(.25)
+
+
+def _stop_service(service, folder):
+    """Only stop the subprocess created by this test, including its venv redirector."""
+    if service.poll() is None:
+        (Path(folder)/'shutdown.request').touch()
+    try:
+        # Uvicorn drains connections, then the app joins workers individually.
+        status=service.wait(timeout=75)
+    except subprocess.TimeoutExpired:
+        if os.name=='nt' and service.poll() is None:
+            # Killing just Scripts/python.exe can orphan the actual interpreter.
+            subprocess.run(['taskkill.exe','/PID',str(service.pid),'/T','/F'],
+                           creationflags=subprocess.CREATE_NO_WINDOW,timeout=30,check=True)
+        elif service.poll() is None:
+            service.kill()
+        service.wait(timeout=30)
+        raise RuntimeError('Temporary workspace did not shut down gracefully') from None
+    if status:
+        raise RuntimeError(f'Temporary workspace exited with code {status}')
+
+
+@contextmanager
 def test_service():
-    python = next((APP / name for name in ('.venv/Scripts/python.exe', 'runtime/python.exe', '.venv/bin/python')
+    # Prefer the installed runtime, which hosts the service directly on Windows.
+    python = next((APP / name for name in ('runtime/python.exe', '.venv/Scripts/python.exe', '.venv/bin/python')
                    if (APP / name).is_file()), None)
     if not python:
         raise RuntimeError('Install product dependencies in .venv first')
@@ -31,35 +70,32 @@ def test_service():
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
-    with tempfile.TemporaryDirectory(prefix='jianwei-market-') as tmp:
+    with _workspace() as tmp:
         keep = {'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATH', 'PATHEXT', 'TEMP', 'TMP',
                 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'HOME'}
         env = {k:v for k,v in os.environ.items() if k.upper() in keep}
         env.update(FLOW_DATA=tmp, FLOW_LOCAL='0', FLOW_WORKER='0', PORT=str(port), COOKIE_SECURE='0',
                    PYTHON_DOTENV_DISABLED='1', WECOM_KF_ENABLED='0', TWILIO_ENABLED='0')
         cmd = [str(python), '-B', '-X', 'utf8', 'launch.py', '--no-open']
-        service = subprocess.Popen(cmd, cwd=APP, env=env, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        try:
+        with subprocess.Popen(cmd, cwd=APP, env=env, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as service:
             local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            for _ in range(160):
-                if service.poll() is not None:
-                    raise RuntimeError('Temporary service exited before startup')
-                try:
-                    with local.open(url+'/health', timeout=1) as response:
-                        if response.status == 200 and (Path(tmp)/'flow.sqlite3').is_file():
-                            break
-                except OSError:
-                    time.sleep(.25)
-            else:
-                raise RuntimeError('Temporary service not ready')
-            yield url
-        finally:
-            (Path(tmp)/'shutdown.request').touch()
             try:
-                service.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                service.wait()
+                for _ in range(240):
+                    if service.poll() is not None:
+                        raise RuntimeError('Temporary service exited before startup')
+                    try:
+                        with local.open(url+'/health', timeout=1) as response:
+                            response.read()
+                            if response.status==200 and (Path(tmp)/'flow.sqlite3').is_file():
+                                break
+                    except OSError:
+                        pass
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError('Temporary service not ready')
+                yield url
+            finally:
+                _stop_service(service,tmp)
 
 
 def run(page, url):
@@ -169,7 +205,10 @@ def main():
             context = browser.new_context(locale='zh-CN', viewport=DESKTOP, service_workers='block')
             context.route('**/*', lambda route: route.continue_()
                           if route.request.url.startswith(url+'/') else route.abort())
-            run(context.new_page(), url)
+            try:
+                run(context.new_page(), url)
+            finally:
+                context.close()
         finally:
             browser.close()
 

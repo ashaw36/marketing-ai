@@ -2,15 +2,16 @@
 from pathlib import Path
 import zipfile,sys,hashlib,os,subprocess,requests,time,tempfile
 root=Path(__file__).resolve().parent.parent
-files=[p for p in root.glob('*') if (p.suffix in ['.py','.md','.cmd'] or p.name in ('requirements.txt','.env.example','.gitignore')) and p.name not in ('Download-Jianwei.cmd','README.md')]
-files.extend([root/'qa/knowledge_flows.py',root/'qa/market_flows.py',root/'qa/browser_flows.py',root/'qa/live.py',root/'qa/package.py'])
-for folder in ('runtime','llama','models','static','示例','docs','ops'):
- files.extend([p for p in (root/folder).rglob('*') if p.is_file() and 'bin' not in p.relative_to(root).parts and '__pycache__' not in p.parts and p.suffix not in ['.pyc','.part'] and (folder!='llama' or p.suffix!='.exe' or p.name=='llama-server.exe') and (folder!='ops' or p.name in ('Startup.ps1','Caddyfile.example','Read-Image.ps1')) and (folder!='docs' or p.name in ('智能销售.md','客户管理.md','微信客服.md','试点部署.md','商机与话术.md','视频工程.md','客户运营.md','发布账号.md','数字人口播.md','品牌追踪.md','招聘与法务.md','资料管理.md','v0.6.0一次性验收.md','开源组件.md'))])
-dest=root/'见微营销工作台-v0.6.0-Windows-x64.zip'
+files=[p for p in root.glob('*') if (p.suffix in ['.py','.md','.cmd'] or p.name in ('requirements.txt','.env.example','.gitignore','.dockerignore')) and p.name not in ('Download-Jianwei.cmd','Download-v060.cmd','Download-v064.cmd','README.md')]
+files.extend([root/'qa/presenter_flows.py',root/'qa/knowledge_flows.py',root/'qa/market_flows.py',root/'qa/browser_flows.py',root/'qa/live.py',root/'qa/package.py'])
+for folder in ('runtime','llama','models','static','示例','docs','ops','gpu'):
+ files.extend([p for p in (root/folder).rglob('*') if p.is_file() and (folder!='gpu' or p.parent==root/'gpu' and p.name in ('Dockerfile','server.py','worker.py','musetalk_runner.py','test_musetalk_runner.py','install_models.py','requirements-inference.txt')) and 'bin' not in p.relative_to(root).parts and '__pycache__' not in p.parts and p.suffix not in ['.pyc','.part'] and (folder!='llama' or p.suffix!='.exe' or p.name=='llama-server.exe') and (folder!='ops' or p.name in ('Startup.ps1','Caddyfile.example','Read-Image.ps1')) and (folder!='docs' or p.name in ('数字人快速上手.md','口播包装.md','口播私有存储.md','GPU推理.md','自建口型服务.md','智能销售.md','客户管理.md','微信客服.md','试点部署.md','商机与话术.md','视频工程.md','客户运营.md','发布账号.md','数字人口播.md','品牌追踪.md','招聘与法务.md','资料管理.md','v0.6.0一次性验收.md','开源组件.md'))])
+dest=root/'见微营销工作台-v0.6.4-Windows-x64.zip'
 with zipfile.ZipFile(dest,'w',allowZip64=True) as z:
  for f in files:
   rel=f.relative_to(root)
-  assert rel.parts[0] not in ('.env','data','.venv') and f.suffix not in ['.db','.sqlite3']
+  assert not f.is_symlink() and rel.parts[0] not in ('.env','data','.venv','backups','preview-data') and f.suffix not in ['.key','.db','.sqlite3','.log']
+  assert not any(p.startswith('.env') and p!='.env.example' for p in rel.parts)
   z.write(f,'Jianwei/'+rel.as_posix(),compress_type=zipfile.ZIP_STORED if f.suffix in ('.gguf','.mp4','.onnx') else zipfile.ZIP_DEFLATED,compresslevel=3 if f.suffix not in ('.gguf','.mp4','.onnx') else None)
 print('package',dest.stat().st_size,len(files))
 with zipfile.ZipFile(dest) as z, tempfile.TemporaryDirectory() as d:
@@ -32,17 +33,20 @@ with zipfile.ZipFile(dest) as z, tempfile.TemporaryDirectory() as d:
    except Exception:time.sleep(.4)
   assert requests.get(u+'/api/session').json()['setup']
   assert requests.get(u+'/static/app.js').ok
-  assert all(requests.get(u+'/static/'+f,timeout=5).ok for f in ('features.js','documents.js','prospect.js','geo.js','projects.js','publishing.js','nurture.js','services.js','avatars.js','queue.js','wecom.js','contacts.js','ops.js','sales_assist.js'))
-  assert requests.get(u+'/health').json()['version']=='0.6.0'
+  assert all(requests.get(u+'/static/'+f,timeout=5).ok for f in ('presenter.js','presenter.css','features.js','documents.js','prospect.js','geo.js','projects.js','publishing.js','nurture.js','services.js','avatars.js','queue.js','wecom.js','contacts.js','ops.js','sales_assist.js'))
+  assert requests.get(u+'/health').json()['version']=='0.6.4'
   assert requests.get(u+'/api/documents').status_code==401
   assert (base/'ops/Read-Image.ps1').exists() and (base/'models/asr/model.int8.onnx').stat().st_size==238429929
   assert (base/'docs/v0.6.0一次性验收.md').exists()
+  assert (base/'docs/数字人快速上手.md').exists() and (base/'配置数字人.cmd').exists()
+  assert requests.get(u+'/api/presenter').status_code==401
+  subprocess.run([py,'-B','-X','utf8','-c','import cv2,alibabacloud_oss_v2 as oss, presenter; assert cv2.__version__.startswith("4.13")'],env=env,check=True,cwd=base)
   print('Verified standalone server')
   subprocess.run([py,'-B','-X','utf8','launch.py','--stop'],env=env,check=True,cwd=base)
   p.wait(timeout=20)
  finally:
   if p.poll() is None:p.terminate();p.wait()
 with open(dest,'rb') as f:h=hashlib.file_digest(f,'sha256').hexdigest()
-(root/'v0.6.0.sha256').write_text(h+'  '+dest.name+'\n',encoding='utf-8')
+(root/'v0.6.4.sha256').write_text(h+'  '+dest.name+'\n',encoding='utf-8')
 print(h)
 

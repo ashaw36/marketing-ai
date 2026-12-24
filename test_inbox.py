@@ -33,7 +33,7 @@ class InboxTests(unittest.TestCase):
             cls.addClassCleanup(sys.path.remove, directory)
         names = ("app", "inbox", "crm", "security", "studio", "delivery", "store", "local_model")
         imports = names + ("operations","amap","generations","wecom","contacts","sales_assist","crm_plus")
-        imports += tuple('prospect projects publishing nurture nurture_twilio avatars geo services documents'.split())
+        imports += tuple('prospect projects publishing nurture nurture_twilio avatars geo services documents presenter presenter_media presenter_provider'.split())
         originals = {name:sys.modules.pop(name) for name in imports if name in sys.modules}
 
         def restore():

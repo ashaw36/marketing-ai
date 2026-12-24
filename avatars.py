@@ -97,10 +97,10 @@ def index(u=Depends(current)):
     with db() as c:
         full = u['role'] == 'admin'
         columns = '*' if full else 'id,name,expires,revoked'
-        profiles = allrows(c, 'SELECT '+columns+' FROM avatar_profiles ORDER BY id DESC')
+        profiles = allrows(c, 'SELECT '+columns+" FROM avatar_profiles WHERE face_id NOT LIKE 'local-face-%' ORDER BY id DESC")
         for p in profiles:
             p['active'] = _authorized(p)
-        condition = '1' if full else 'r.author=?'
+        condition = "r.source<>'presenter'" if full else "r.source<>'presenter' AND r.author=?"
         args = () if full else (u['id'],)
         runs = allrows(c, """SELECT r.*,p.name profile_name,users.name reviewer_name
             FROM avatar_runs r JOIN avatar_profiles p ON p.id=r.profile

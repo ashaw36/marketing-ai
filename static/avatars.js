@@ -11,7 +11,27 @@ const requestID = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x
 const date = ts => new Date(ts*1000).toLocaleDateString('zh-CN')
 const file = id => '/api/video/'+Number(id)+'/file'
 
-export async function avatars(root, {user, api, esc, icon, icons, fmt, toast, go}) {
+export async function avatars(root,ctx){
+  if(ctx.user.role!=='admin'||ctx.release<7||!ctx.release)return legacy(root,ctx)
+  if(!document.querySelector('link[data-presenter]')){
+    const link=document.createElement('link')
+    link.rel='stylesheet';link.dataset.presenter='1';link.href='/static/presenter.css'
+    document.head.append(link)
+  }
+  const {presenter}=await import('./presenter.js')
+  if(!root.isConnected)return
+  root.innerHTML='<div class="stack"><div data-new></div><details class="card pad"><summary style="cursor:pointer">旧版网关与手动成片归档</summary><div data-old style="margin-top:16px"></div></details></div>'
+  const main=await presenter(root.querySelector('[data-new]'),ctx)
+  let old,closed=false
+  const container=root.querySelector('[data-old]')
+  container.parentElement.ontoggle=async()=>{
+    if(!container.parentElement.open||old||closed)return
+    old=()=>{}
+    try{old=await legacy(container,ctx);if(closed)old?.()}catch(e){old=null;ctx.toast(e.message,'error')}
+  }
+  return ()=>{closed=true;main?.();old?.()}
+}
+async function legacy(root, {user, api, esc, icon, icons, fmt, toast, go}) {
   const admin = user.role==='admin'
   const $ = selector=>root.querySelector(selector)
   const post = (path,body)=>api('/avatars'+path,{method:'POST',body})

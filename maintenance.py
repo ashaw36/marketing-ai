@@ -76,7 +76,10 @@ def _inspect(database: Path) -> dict[str, int | None]:
                      "成片编号异常或成片数量超过 10 万。")
             videos[f"videos/{number}.mp4"] = None
         if version >= 4:
-            for filename, size in db.execute("SELECT filename,bytes FROM project_assets"):
+            sources = 'SELECT filename,bytes FROM project_assets'
+            if version>=7:
+                sources += ' UNION ALL SELECT filename,bytes FROM presenter_files'
+            for filename, size in db.execute(sources):
                 name = f"assets/{filename}"
                 _require(ASSET_NAME.fullmatch(name) and type(size) is int and size > 0
                          and name not in videos and len(videos)<MAX_ITEMS-2, "工程素材记录不正确。")
@@ -258,6 +261,9 @@ def _freeze(database: Path) -> tuple[int, int]:
             db.execute('UPDATE prospect_plans SET interval_min=0, running=0')
         if version >= 5:
             db.execute("UPDATE nurture_plans SET status='paused' WHERE status='active'")
+        if version >= 7:
+            db.execute("""UPDATE presenter_jobs SET state='review',message='恢复前的任务，请先核对原订单'
+                          WHERE state IN ('queued','rendering','packing','submitting')""")
         if version >= 6:
             db.execute("UPDATE avatar_runs SET state='review' WHERE state IN ('submitting','queued','rendering','fetching')")
         if version >= 2:

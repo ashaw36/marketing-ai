@@ -1,0 +1,30 @@
+# Linux x86_64 / CPython 3.10. Torch, NumPy, Cython and chumpy are bootstrapped in Dockerfile.
+mmcv @ https://download.openmmlab.com/mmcv/dist/cu118/torch2.0.0/mmcv-2.0.1-cp310-cp310-manylinux1_x86_64.whl
+mmengine==0.10.7
+mmdet==3.1.0
+mmpose==1.1.0
+xtcocotools==1.14.3
+pycocotools==2.0.8
+yapf==0.40.1
+diffusers==0.30.2
+accelerate==0.28.0
+transformers==4.39.2
+huggingface-hub==0.30.2
+numpy==1.23.5
+scipy==1.10.1
+scikit-learn==1.5.2
+matplotlib==3.8.4
+numba==0.60.0
+opencv-python==4.9.0.80
+pillow==10.4.0
+soundfile==0.12.1
+librosa==0.11.0
+einops==0.8.1
+omegaconf==2.3.0
+requests==2.32.5
+tqdm==4.67.1
+fastapi==0.116.1
+pydantic==2.11.7
+python-multipart==0.0.22
+uvicorn==0.35.0
+httpx==0.28.1

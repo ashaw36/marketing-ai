@@ -209,6 +209,8 @@ def main():
         try:
             run(browser,url)
         finally:
+            for context in browser.contexts:
+                context.close()
             browser.close()
 
 

@@ -25,6 +25,10 @@ qa/*
 !qa/market_flows.py
 !qa/knowledge_flows.py
 !qa/release_parts.py
+!qa/presenter_flows.py
+!qa/patch_presenter.py
+gpu/models/
+gpu/jobs/
 *.zip
 *.zip.*
 *.part

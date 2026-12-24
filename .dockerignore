@@ -1,0 +1,9 @@
+**
+!gpu/
+gpu/**
+!gpu/Dockerfile
+!gpu/requirements-inference.txt
+!gpu/install_models.py
+!gpu/musetalk_runner.py
+!gpu/server.py
+!gpu/worker.py
