@@ -161,13 +161,15 @@ export function settings(root, ctx) {
     const items = [
       ['model','sparkles','语言模型','AI_BASE_URL · AI_MODEL · AI_API_KEY',
        '当前显示 '+model+'。可使用随附模型或兼容 OpenAI 的服务。配置远程服务后，生成请求会将输入及相关资料片段提交给该服务。'],
+      ['kf','messages-square','微信客服','WECOM_CORP_ID · WECOM_KF_ENABLED · WECOM_KF_SECRET · WECOM_KF_TOKEN · WECOM_KF_AES_KEY','需要微信客服权限和可用的 HTTPS 回调地址。'],
+      ['contacts','contact-round','企微客户联系','WECOM_CORP_ID · WECOM_CONTACT_SECRET','需要单独授予客户联系的读取权限，成员可见范围由企业配置。'],
       ['amap','map-pin','高德地图','AMAP_KEY','需要具备地点搜索权限的高德 Web 服务密钥和相应额度。'],
       ['company','building-2','企业查询','COMPANY_SEARCH_URL · COMPANY_SEARCH_TOKEN','连接企业授权的数据适配服务，按地区和关键词查询。'],
       ['social','messages-square','授权社媒','SOCIAL_SEARCH_URL · SOCIAL_SEARCH_TOKEN','连接已授权的社媒数据服务。未接入时可手动导入评论。'],
       ['gateway','send','交付网关','DELIVERY_URL · FLOW_WEBHOOK_SECRET','账号发布、客户触达及数字人任务共用网关。启用轮询后，已批准的任务到期提交。'],
       ['incoming','inbox','网关回执','FLOW_WEBHOOK_SECRET','回调路径为 /api/webhook。使用至少 32 字符的独立共享密钥，对状态、回复、通话记录和退订事件验签。']
     ]
-    return wrap('<div class="row between"><p class="hint">配置状态取自工作台服务。平台授权、额度和实际可用性需另行验证。</p>'+
+    return wrap('<div class="row">'+jump('wecom','进入微信客服','messages-square')+(admin?jump('contacts','同步企微客户','contact-round')+jump('ops','运行与备份','activity'):'')+'</div><div class="row between"><p class="hint">配置状态取自工作台服务。平台授权、额度和实际可用性需另行验证。</p>'+
       '<button type="button" class="btn sm" data-reload>'+icon('refresh-cw')+'刷新状态</button></div>'+
       '<div class="grid2" style="align-items:stretch">'+items.map(([key,ic,label,vars,notes]) =>
         card('<div class="row between">'+headline(ic,label)+tag(config[key]?'已配置':key==='model'?'本地规则':'未配置', config[key]?'':'gray')+'</div>'+

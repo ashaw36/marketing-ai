@@ -12,6 +12,11 @@ attempts=defaultdict(deque)
 cookie='flow_sid'
 def throttle(key,limit,seconds):
     with guard:
+        if len(attempts)>=4096:
+            cutoff=now()-600
+            for k in list(attempts):
+                if not attempts[k] or attempts[k][-1]<cutoff:del attempts[k]
+            if len(attempts)>=8192 and key not in attempts:fail('访问繁忙，请稍后再试',429)
         q=attempts[key]
         while q and q[0]<now()-seconds:q.popleft()
         if len(q)>=limit:fail('操作频繁，请稍后再试',429)
@@ -46,7 +51,8 @@ def session(request:Request):
                 agent=setting(c,'agent'),goal=setting(c,'goal'),model=os.getenv('AI_MODEL') or '本地检索与规则',
                 accounts=allrows(c,'SELECT * FROM accounts ORDER BY id'),
                 channels=CHANNELS,stages=STAGES,
-                config=dict(amap=bool(os.getenv('AMAP_KEY')),company=bool(os.getenv('COMPANY_SEARCH_URL') and os.getenv('COMPANY_SEARCH_TOKEN')),
+                config=dict(kf=os.getenv('WECOM_KF_ENABLED')=='1' and all(os.getenv(k) for k in ('WECOM_CORP_ID','WECOM_KF_SECRET','WECOM_KF_TOKEN','WECOM_KF_AES_KEY')),
+                    contacts=bool(os.getenv('WECOM_CORP_ID') and os.getenv('WECOM_CONTACT_SECRET')),amap=bool(os.getenv('AMAP_KEY')),company=bool(os.getenv('COMPANY_SEARCH_URL') and os.getenv('COMPANY_SEARCH_TOKEN')),
                     social=bool(os.getenv('SOCIAL_SEARCH_URL') and os.getenv('SOCIAL_SEARCH_TOKEN')),
                     gateway=bool(os.getenv('DELIVERY_URL') and os.getenv('FLOW_WEBHOOK_SECRET')),
                     incoming=bool(os.getenv('FLOW_WEBHOOK_SECRET')),model=bool(os.getenv('AI_MODEL'))))

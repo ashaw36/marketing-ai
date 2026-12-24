@@ -62,7 +62,6 @@ CREATE TABLE IF NOT EXISTS inbox(id INTEGER PRIMARY KEY AUTOINCREMENT,lead INTEG
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,thread INTEGER NOT NULL REFERENCES inbox(id) ON DELETE CASCADE,
  role TEXT NOT NULL, text TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS message_thread ON messages(thread,id);
-PRAGMA user_version=1;
 """
 def now(): return int(time.time())
 def fail(msg, status=400): raise HTTPException(status, msg)
@@ -137,7 +136,14 @@ def initialize():
     with db() as c:
         c.commit()
         c.execute('PRAGMA journal_mode=WAL')
-        c.executescript(SCHEMA)
+        if c.execute('PRAGMA user_version').fetchone()[0] not in (0,1,2):
+            raise RuntimeError('当前数据由更新的版本创建，禁止降级打开。')
+        # Apply schema and all data transitions atomically, including on first run.
+        c.executescript("BEGIN IMMEDIATE;\n"+SCHEMA)
+        import crm_plus, sales_assist, wecom, contacts, amap, generations
+        for module in (crm_plus,sales_assist,wecom,contacts,amap,generations):
+            module.migrate(c)
+        c.execute('PRAGMA user_version=2')
         c.execute("UPDATE videos SET status='failed',error='合成时服务中断，请重新提交素材' WHERE status IN ('running','waiting')")
         c.execute("UPDATE jobs SET status='uncertain',result='服务中断，请核对渠道回执' WHERE status='sending'")
         for k,v in [('agent','耐心、准确的企业销售顾问'),('goal','了解需求和时间安排，把高意向客户移交给销售。')]:

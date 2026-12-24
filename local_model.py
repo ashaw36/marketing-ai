@@ -35,7 +35,7 @@ def launch():
         port=sock.getsockname()[1]
     url=f'http://127.0.0.1:{port}'
     key=secrets.token_urlsafe(32)
-    args=[str(exe),'-m',os.path.relpath(model,exe.parent),'--host','127.0.0.1','--port',str(port),'-c','16384','-np','1','-t','6','--alias','Qwen3-4B','--no-webui','--no-warmup','--log-disable']
+    args=[str(exe),'-m',os.path.relpath(model,exe.parent),'--host','127.0.0.1','--port',str(port),'-c','16384','-np','1','-t',str(max(1,min(int(os.getenv('FLOW_THREADS') or 6),os.cpu_count() or 6))),'--alias','Qwen3-4B','--no-webui','--no-warmup','--log-disable']
     env={k:v for k,v in os.environ.items() if k.upper() in ('PATH','TEMP','TMP','SYSTEMROOT','WINDIR','LOCALAPPDATA','USERPROFILE','APPDATA','PROGRAMDATA','COMSPEC')}
     env['LLAMA_API_KEY']=key
     p=subprocess.Popen(args,env=env,cwd=exe.parent,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))

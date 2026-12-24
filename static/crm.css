@@ -252,3 +252,14 @@
   .crm .crm-compose > .crm-wrap .btn { padding-inline: 9px }
   .crm .crm-contacts a { display: flex; width: max-content; margin-right: 0 }
 }
+
+.crm .crm-channel { display: grid; gap: 6px; padding: 12px 14px; background: #f5f8f7; border-radius: 10px; font-size: 13px }
+.crm .crm-channel .crm-wrap { gap: 8px }
+.crm .crm-channel span:not(.crm-tag) { color: #34554d; overflow-wrap: anywhere }
+.crm .crm-custom { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 9px 14px; font-size: 13px }
+.crm .crm-custom b { display:block; margin-top: 3px; font-weight: 550 }
+.crm .crm-wrap .crm-tag { white-space: normal; overflow-wrap: anywhere; max-width: 100% }
+.crm .crm-segment { color: var(--primary); overflow-wrap: anywhere }
+.crm [data-sales-card]:empty { display: none }
+.crm .crm-modal textarea[name=custom] { min-height: 72px }
+.crm .crm-grid input[readonly] { background: #f5f8f7 }

@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from store import *
 import local_model,security,crm,studio,delivery,inbox,re
+import wecom, contacts, amap, generations, operations
 
 def run_queue(stop):
     while not stop.wait(1):
@@ -30,12 +31,17 @@ async def lifespan(app):
         lock.close()
         raise
     stop=threading.Event()
-    t=threading.Thread(target=run_queue,args=(stop,),daemon=True)
-    if os.getenv('FLOW_WORKER','1')!='0':t.start()
+    targets = [generations.worker, operations.worker]
+    if os.getenv('FLOW_WORKER','1')!='0':
+        targets.extend([run_queue, wecom.worker])
+    threads = [threading.Thread(target=f,args=(stop,),daemon=True,name=f.__module__+'.'+f.__name__) for f in targets]
+    for t in threads:t.start()
     try:yield
     finally:
         stop.set()
-        if t.is_alive():t.join(3)
+        generations.wake.set()
+        for t in threads:
+            if t.is_alive():t.join(5)
         local_model.stop(p)
         lock.close()
 
@@ -47,13 +53,14 @@ def error(msg,code=400):return JSONResponse({'detail':msg},status_code=code)
 async def guard(request:Request,call_next):
     path=request.url.path
     if request.method not in ('GET','HEAD','OPTIONS'):
-        if path!='/api/webhook':
+        if path not in ('/api/webhook','/api/wecom/callback'):
             if request.headers.get('X-Flow')!='1':return error('缺少请求标识',403)
             origin=request.headers.get('origin')
             if origin and urlparse(origin).netloc!=request.headers.get('host'):return error('来源校验失败',403)
         size=request.headers.get('content-length','')
         if not size and request.method=='DELETE' and not request.headers.get('transfer-encoding'):size='0'
         if not size.isdigit():return error('需要内容长度',411)
+        if path in ('/api/wecom/callback','/api/webhook') and int(size)>65536:return error('回调过大',413)
         limit={'/api/video':102,'/api/extract':9,'/api/import':6,'/api/leads/batch':10,'/api/search':3}.get(path,1)
         if int(size)>limit*1024**2:return error('上传内容过大，请拆分文件',413)
         if path in ('/api/video','/api/import','/api/extract'):
@@ -78,7 +85,8 @@ async def database_error(request,exc):
     logging.error('SQLite error %s',getattr(exc,'sqlite_errorname','unknown'))
     return error('数据存储异常，请检查可用空间后重试',503)
 
-for r in (security.router,crm.router,studio.router,delivery.router,inbox.router):app.include_router(r)
+for r in (security.router,crm.router,studio.router,delivery.router,inbox.router,
+          wecom.router,contacts.router,amap.router,generations.router,operations.router):app.include_router(r)
 @app.get('/api/overview')
 def overview(u=Depends(security.current)):
     clause,args=crm.visible(u)

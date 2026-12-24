@@ -1,12 +1,14 @@
 # 见微 · AI 营销工作台
 
+**当前源码为 v0.2.0 试点版**，新增多渠道授权、销售轮转、公海、微信客服、企微客户同步、产品智能体及后台生成。请先阅读 [试点部署](docs/试点部署.md)、[客户管理](docs/客户管理.md)、[智能销售](docs/智能销售.md) 和 [微信客服](docs/微信客服.md)。本页下方 v0.1.0 链接对应历史发行包，不包含新功能。
+
 在一台 Windows 电脑上完成营销文案创作、竖屏视频制作、线索管理、网站咨询接待和销售跟进。适合单家企业内部试用，支持管理员和销售成员协作。
 
-**[下载 Windows x64 完整版](https://github.com/ashaw36/marketing-ai/releases/download/v0.1.0/Download-Jianwei.cmd)** · [全部发布文件](https://github.com/ashaw36/marketing-ai/releases/tag/v0.1.0) · [操作手册](使用说明.md) · [示例视频](示例/咖啡店试饮.mp4)
+**[下载历史版 v0.1.0 Windows x64](https://github.com/ashaw36/marketing-ai/releases/download/v0.1.0/Download-Jianwei.cmd)** · [全部发布文件](https://github.com/ashaw36/marketing-ai/releases/tag/v0.1.0) · [操作手册](使用说明.md) · [示例视频](示例/咖啡店试饮.mp4)
 
 ![见微 AI 营销工作台，展示团队线索、销售任务与内容制作入口](示例/工作台.png)
 
-## 第一次使用
+## 历史发行包 v0.1.0 使用方法
 
 1. 将 [Download-Jianwei.cmd](https://github.com/ashaw36/marketing-ai/releases/download/v0.1.0/Download-Jianwei.cmd) 保存到一个空文件夹。建议磁盘至少剩余 12 GB，供下载、合并、解压和试用。
 2. 双击该文件。它会从本仓库下载 13 个分卷，逐个校验，合并为 `Jianwei-Windows-x64.zip` 并核对整包 SHA-256。下载量约 2.58 GB，中断后可再次运行。[查看下载脚本](Download-Jianwei.cmd)

@@ -52,11 +52,14 @@ def exercise(browser):
     p.click('.nav-item[data-jump=create]')
     p.fill('textarea[name=prompt]','为成都山野咖啡写一段15秒的短视频文案，邀请社区居民预约工作日到店试饮。不要杜撰产品功效。')
     start=time.time()
-    with p.expect_response('**/api/generate',timeout=915000) as result:
+    with p.expect_response('**/api/generations',timeout=60000) as pending:
         p.click('form button[type=submit]')
-    print('model',result.value.status,round(time.time()-start,1),'sec',result.value.text()[:700])
-    assert result.value.ok and result.value.json()['mode']=='model'
-    assert '工号' not in result.value.text() and len(result.value.json()['sources'])==1
+    i=pending.value.json()['id']
+    expect(p.locator('[data-op=save]')).to_be_visible(timeout=955000)
+    data=p.request.get(url+'/api/generations/'+str(i)).json()['result']
+    print('model',data['model'],round(time.time()-start,1),'sec')
+    assert data['mode']=='model'
+    assert '工号' not in data['text'] and len(data['sources'])==1
     p.click('[data-op=save]')
     expect(p.locator('#notices')).to_contain_text('已保存')
     p.screenshot(path=str(base/'qa/model.png'))

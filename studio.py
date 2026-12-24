@@ -86,7 +86,9 @@ def generate(b:dict,u=Depends(current)):
             allowed=['公开客服','公开营销']
             if kind=='sales':allowed+=['产品','服务','常见问题','话术']
             docs=allrows(c,'SELECT id,title,body FROM docs WHERE category IN ('+','.join('?' for _ in allowed)+')',*allowed)
-        if kind=='sales':opts.update(agent=setting(c,'agent'),goal=setting(c,'goal'))
+        if kind=='sales':
+            import sales_assist
+            prompt,docs,opts = sales_assist.prepare_sales(c,u,prompt,docs,opts)
     if not model_slots.acquire(False):fail('生成队列已满，请稍后再试',429)
     try:answer=intelligence.generate(kind,prompt,docs,opts)
     finally:model_slots.release()

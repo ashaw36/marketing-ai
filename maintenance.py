@@ -25,8 +25,11 @@ from pathlib import Path
 DATABASE = "flow.sqlite3"
 MANIFEST = "manifest.json"
 FORMAT = "jianwei-snapshot-v1"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TABLES = frozenset("users sessions settings leads events tasks docs drafts videos accounts jobs receipts audit inbox messages".split())
+EXTRA_TABLES = frozenset("""crm_profiles crm_identities crm_pool sales_agents sales_sources sales_clients
+                           chat_topics kf_accounts kf_threads kf_messages kf_seen verified_contacts
+                           map_history generations""".split())
 MAX_ITEMS, MAX_MANIFEST, CHUNK = 100_002, 32 * 1024**2, 1024**2
 VIDEO_NAME = re.compile(r"videos/[1-9][0-9]{0,18}\.mp4\Z")
 UNCLOSED = ("pending", "queued", "manual", "sending", "accepted")
@@ -55,10 +58,12 @@ def _connect(path: Path, *, create=False, readonly=False):
 
 def _inspect(database: Path) -> set[str]:
     with _connect(database, readonly=True) as db:
-        _require(db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION,
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        _require(version in (1,SCHEMA_VERSION),
                  "数据库版本不匹配，请使用相同版本的软件和备份工具。")
         schema = db.execute("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").fetchall()
-        _require({name for kind, name in schema if kind == "table"} == TABLES
+        expected = TABLES if version==1 else TABLES | EXTRA_TABLES
+        _require({name for kind, name in schema if kind == "table"} == expected
                  and all(kind in {"table", "index"} for kind, _ in schema),
                  "数据表结构不匹配，请确认备份来自见微工作台。")
         _require(db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",), "SQLite 完整性校验未通过。")
@@ -236,6 +241,10 @@ def _freeze(database: Path) -> tuple[int, int]:
         db.execute("DELETE FROM sessions")
         db.execute("UPDATE inbox SET visitor=hex(randomblob(32)), takeover=1")
         db.execute("DELETE FROM settings WHERE key='chat_enabled'")
+        if db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION:
+            db.execute("UPDATE generations SET status='failed',error='从备份恢复，请核对后重试' WHERE status IN ('waiting','running')")
+            db.execute("UPDATE kf_messages SET status='uncertain',detail='恢复后待核实' WHERE status='sending'")
+            db.execute("UPDATE kf_accounts SET handled=requested")
         frozen = db.execute(
             "UPDATE jobs SET status='uncertain', result=? || status || '） ' || result WHERE status IN (?,?,?,?,?)",
             ("恢复后待人工核对，原状态（", *UNCLOSED),

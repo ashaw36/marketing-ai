@@ -1,3 +1,4 @@
+import {waitForJob} from './queue.js'
 const labels={content:'短视频脚本',benchmark:'对标分析',geo:'GEO 问答',campaign:'私域策划',knowledge:'知识问答',hr:'招聘助手',legal:'合同助手',sales:'销售回复',call:'通话小结',keywords:'拓客关键词'}
 const configs={
  content:['产品与拍摄需求','例如：我们是成都的咖啡烘焙工厂，支持小批量定制。想拍 30 秒的工厂参观短片，邀请独立咖啡店主来试样。','生成脚本','clapperboard','结合产品信息和知识库，生成标题、口播、分镜与发布文案。'],
@@ -25,6 +26,10 @@ export function writing(root,ctx){
  const kind=Object.hasOwn(configs,params.kind)?params.kind:'content'
  const [label,hint,verb,pic,description]=configs[kind]
  if(!jobs.has(kind))jobs.set(kind,{prompt:'',platform:'视频号',tone:'专业可信',result:'',sources:[]})
+ if(params.loaded?.result){
+  const t=params.loaded
+  jobs.set(kind,{prompt:t.prompt,...t.options,result:t.result.text,model:t.result.model,sources:t.result.sources,title:heading(t.result.text)})
+ }
  const job=jobs.get(kind)
  let timer
  const options=(items,v)=>items.map(t=>'<option '+(t===v?'selected':'')+'>'+t+'</option>').join('')
@@ -33,7 +38,7 @@ export function writing(root,ctx){
  '<div class="grid2">'+field('目标平台','platform','<select name="platform">'+options(['视频号','抖音','小红书','快手','企业微信','微信','短信','企业官网','通用'],job.platform)+'</select>')+
  field('表达风格','tone','<select name="tone">'+options(['专业可信','轻松自然','简短直接','故事叙述','知识科普'],job.tone)+'</select>')+'</div>'+
   (kind==='benchmark'?'':'<p class="quiet">仅引用「公开营销」和「公开客服」分类的资料。</p>')+
-  '<button class="btn primary" type="submit">'+icon('sparkles')+verb+'</button><div class="row between"><span class="quiet">'+esc(model)+'</span><button type="button" class="s-link" data-jump="knowledge">管理知识库 '+icon('chevron-right')+'</button></div></form><section class="card pad stack studio-result"></section></div></div>'
+  '<div class="row between"><button class="btn primary" type="submit">'+icon('sparkles')+verb+'</button><button type="button" class="s-link" data-jump="queue">查看生成任务 '+icon('arrow-right')+'</button></div><div class="row between"><span class="quiet">'+esc(model)+'</span><button type="button" class="s-link" data-jump="knowledge">管理知识库 '+icon('chevron-right')+'</button></div></form><section class="card pad stack studio-result"></section></div></div>'
  const form=root.querySelector('form'),result=root.querySelector('.studio-result')
  const btn=form.querySelector('[type=submit]')
  function draw(){
@@ -42,7 +47,7 @@ export function writing(root,ctx){
   btn.disabled=!!job.busy
   for(let n of form.querySelectorAll('textarea,select'))n.disabled=!!job.busy
   if(job.busy){
-   result.innerHTML='<div class="empty-flow"><div class="s-icon">'+icon('sparkles')+'</div><strong class="wait">正在生成 '+labels[kind]+'</strong><p>可切换到其他页面继续工作，回到此标签查看结果。<br>本机推理可能需要几分钟，请勿刷新浏览器。</p><span class="quiet"></span></div>'
+   result.innerHTML='<div class="empty-flow"><div class="s-icon">'+icon('sparkles')+'</div><strong class="wait">正在生成 '+labels[kind]+'</strong><p>可关闭页面，稍后在「生成任务」查看或取消。<br>本机推理可能需要几分钟。</p><span class="quiet"></span></div>'
    const count=()=>{result.querySelector('.quiet').textContent='已等待 '+Math.round((Date.now()-job.time)/1000)+' 秒'}
    count();timer=setInterval(count,1000);icons();return
   }
@@ -72,7 +77,8 @@ export function writing(root,ctx){
   if(job.result.trim()&&!confirm('生成新稿后将替换当前编辑内容，是否继续？'))return
   job.time=Date.now();job.busy=true;draw()
   try{
-   const r=await api('/generate',{method:'POST',body:{kind,prompt:job.prompt,options:{platform:job.platform,tone:job.tone}}})
+   const {id}=await api('/generations',{method:'POST',body:{kind,prompt:job.prompt,options:{platform:job.platform,tone:job.tone}}})
+   const r=await waitForJob(api,id)
    Object.assign(job,{result:r.text,model:r.model,sources:r.sources,title:heading(r.text)})
    toast(labels[kind]+'已生成，请核对内容')
   }catch(err){toast(err.message,'error')}

@@ -32,10 +32,11 @@ class InboxTests(unittest.TestCase):
             sys.path.insert(0, directory)
             cls.addClassCleanup(sys.path.remove, directory)
         names = ("app", "inbox", "crm", "security", "studio", "delivery", "store", "local_model")
-        originals = {name:sys.modules.pop(name) for name in names if name in sys.modules}
+        imports = names + ("operations","amap","generations","wecom","contacts","sales_assist","crm_plus")
+        originals = {name:sys.modules.pop(name) for name in imports if name in sys.modules}
 
         def restore():
-            for name in names:
+            for name in imports:
                 sys.modules.pop(name, None)
             sys.modules.update(originals)
 

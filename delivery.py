@@ -3,7 +3,7 @@ from fastapi import APIRouter,Depends,Request
 import hmac
 from urllib.parse import urlparse
 import httpx
-import re
+import crm_plus
 from store import *
 from crm import incoming
 from security import current
@@ -31,17 +31,12 @@ def new_account(b:dict,u=Depends(current)):
 def jobs(u=Depends(current)):
     with db() as c:
         where,params=('1',[]) if u['role']=='admin' else ('j.creator=? AND (j.lead IS NULL OR l.owner=?)',[u['id'],u['id']])
-        return allrows(c,f"""SELECT j.*,a.channel,a.name account_name, coalesce(nullif(l.company,''),nullif(l.name,''),l.channel_id) customer
-            FROM jobs j JOIN accounts a ON a.id=j.account LEFT JOIN leads l ON j.lead=l.id WHERE {where}
+        return allrows(c,f"""SELECT j.*,a.channel,a.name account_name, coalesce(nullif(l.company,''),nullif(l.name,''),l.channel_id) customer,
+            ci.scope consent_scope, ci.expires consent_expires, ci.permission consent_state
+            FROM jobs j JOIN accounts a ON a.id=j.account LEFT JOIN leads l ON j.lead=l.id
+            LEFT JOIN crm_identities ci ON ci.lead=j.lead AND ci.channel=a.channel AND ci.target=j.sent_to
+            WHERE {where}
             ORDER BY j.id DESC LIMIT 500""",*params)
-
-def destination(r,acc):
-    if r['permission']!='已授权' or not r['proof']:fail('仅可触达已登记授权依据的客户')
-    if acc['channel'] in ('短信','AI 外呼'):
-        if not re.fullmatch(r'\+?[0-9]{5,18}',r['phone']):fail('请检查客户的联系电话')
-        return r['phone']
-    if not r['channel_id']:fail('请先在客户资料中记录目标平台账号')
-    return r['channel_id']
 
 @router.post('/jobs')
 def create_jobs(b:dict,u=Depends(current)):
@@ -69,7 +64,13 @@ def create_jobs(b:dict,u=Depends(current)):
             if kind=='publish' and account['channel'] in ('短信','AI 外呼','数字人'):fail('该账号不支持发布')
             if kind=='contact' and account['channel'] in ('朋友圈','数字人'):fail('该账号不支持客户触达')
             for i in leads:
-                target=destination(lead(c,u,i),account) if i else ''
+                target=''
+                if i:
+                    customer=lead(c,u,i)
+                    target=crm_plus.resolve_target(c,customer,account['channel'],due)
+                    versions=b.get('versions')
+                    if versions is not None and (not isinstance(versions,dict) or versions.get(str(i))!=customer['version']):
+                        fail('客户资料已变化，请重新选择并核对授权',409)
                 result.append(c.execute("""INSERT INTO jobs(key,kind,account,lead,title,body,video_id,status,creator,due,created,sent_to)
                     VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?)""",(secrets.token_hex(16),kind,a,i,title,body,video_id,u['id'],due,now(),target)).lastrowid)
         log(c,u,'提交审核',len(result))
@@ -79,11 +80,12 @@ def verify_job(c,j):
     if not get(c,'users',j['creator'])['active']:fail('创建人已停用')
     if j['lead']:
         r=get(c,'leads',j['lead'])
-        if destination(r,get(c,'accounts',j['account']))!=j['sent_to']:fail('联系信息已变更')
+        channel=get(c,'accounts',j['account'])['channel']
+        if crm_plus.resolve_target(c,r,channel,j['due'])!=j['sent_to']:fail('联系信息已变更')
 
 @router.post('/jobs/review')
 def review(b:dict,u=Depends(current)):
-    action=choice(b.get('action'),['approve','manual','cancel','complete'])
+    action=choice(b.get('action'),['approve','manual','cancel','complete','archive'])
     ids=b.get('ids')
     if not isinstance(ids,list) or not 1<=len(ids)<=200:fail('请选择 1–200 项任务')
     if action!='cancel':admin(u)
@@ -94,9 +96,17 @@ def review(b:dict,u=Depends(current)):
                 check_owner(u,j['creator'])
                 if j['status'] not in ('pending','queued','manual'):fail('该任务无法撤回')
                 status,msg='cancelled','已取消'
+            elif action=='archive':
+                if j['status']!='uncertain':fail('仅可归档待核实的任务')
+                status='cancelled'
+                msg=j['result']+' · 核实未执行 '+clean(b.get('result'),1000,True)
+                if j['lead']:event(c,j['lead'],u['name'],'人工核实',msg)
             elif action=='complete':
                 if j['status'] not in ('manual','uncertain'):fail('请先转为人工处理')
+                if j['status']=='manual':verify_job(c,j)
                 status,msg='completed',clean(b.get('result'),1000,True)
+                if j['result'].startswith('升级前状态'):
+                    msg=j['result']+' · 核实结果 '+msg
             else:
                 if j['status']!='pending':fail('任务状态已变化，请刷新后重试')
                 verify_job(c,j)
@@ -105,11 +115,16 @@ def review(b:dict,u=Depends(current)):
                     status,msg='queued','等待到期提交'
                 else:status,msg='manual','等待人工执行'
             c.execute('UPDATE jobs SET status=?,result=? WHERE id=?',(status,msg,i))
-            if j['lead'] and status=='completed':event(c,j['lead'],u['name'],'已人工回复',j['body']+'\n'+msg)
+            if j['lead'] and status=='completed':
+                kind='人工核实' if j['status']=='uncertain' else '已人工回复'
+                event(c,j['lead'],u['name'],kind,j['body']+'\n'+msg)
             log(c,u,'渠道任务 '+status,i)
     return {'ok':True}
 
 def tick():
+    with db() as c:expired=crm_plus.expired(c)
+    if expired:
+        with db(True) as c:crm_plus.retire_expired(c)
     if not prepared():return
     with db() as c:
         if not one(c,"SELECT id FROM jobs WHERE status='queued' AND due<=? LIMIT 1",now()):return
@@ -162,9 +177,10 @@ async def webhook(request:Request):
         if kind in ('delivered','failed'):
             if j['status'] not in ('sending','accepted','uncertain'):fail('回执状态冲突',409)
             c.execute('UPDATE jobs SET status=?,result=? WHERE id=?',(kind,msg[:500] or '渠道确认成功',j['id']))
-            if j['lead'] and kind=='delivered':event(c,j['lead'],'渠道','渠道送达',j['body'])
+            if j['lead'] and kind=='delivered':event(c,j['lead'],get(c,'accounts',j['account'])['channel'],'渠道送达',j['body'])
         elif j['lead']:
-            incoming(c,j['lead'],'渠道','通话记录' if kind=='call' else '客户消息','退订' if kind=='unsubscribe' else msg)
+            channel=get(c,'accounts',j['account'])['channel']
+            incoming(c,j['lead'],channel,'通话记录' if kind=='call' else '客户消息','退订' if kind=='unsubscribe' else msg)
         else:fail('此任务无关联客户')
         log(c,'渠道','回执 '+kind,j['id'])
     return {'ok':True}

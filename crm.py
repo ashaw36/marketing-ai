@@ -3,7 +3,9 @@ import re
 from fastapi import APIRouter, Depends, UploadFile
 from fastapi.responses import Response
 import acquisition
+import crm_plus as extra
 from intelligence import score_lead
+from sales_assist import intent_for_update
 from store import *
 from security import current
 
@@ -22,10 +24,14 @@ def sanitize(b):
 def duplicate(c,r,exclude=0):
     for k in ('phone','channel_id'):
         if r[k] and '*' not in r[k] and one(c,f'SELECT id FROM leads WHERE {k}=? COLLATE NOCASE AND id!=?',r[k],exclude):return True
+        if r[k] and '*' not in r[k] and one(c, """SELECT 1 FROM crm_identities
+                WHERE target=? COLLATE NOCASE AND channel!='微信客服' AND lead!=?""", r[k],exclude):
+            return True
     return not r['phone'] and not r['channel_id'] and one(c,'SELECT id FROM leads WHERE id!=? AND name=? AND company=? AND note=? AND city=?',exclude,r['name'],r['company'],r['note'],r['city'])
 
-def add(c,u,r,user):
+def add(c,u,r,user,auto=False):
     if duplicate(c,r):return None
+    if auto:user=extra.next_owner(c,user)
     i=c.execute('INSERT INTO leads(name,company,phone,channel_id,city,source,note,score,reason,owner,stage,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (*(r[k] for k in fields),r['score'],r['reason'],user,STAGES[0],now(),now())).lastrowid
     event(c,i,u['name'],'新建',r['source']+' · '+(r['note'] or '新线索'))
@@ -37,6 +43,9 @@ def visible(u,alias=''):
 @router.post('/search')
 def search(b:dict,u=Depends(current)):
     source=choice(b.get('source'),['company','social','amap','comments'])
+    if source=='amap':
+        import amap
+        return amap.search(b,u)
     keyword=clean(b.get('keyword'),300)
     items=acquisition.parse_comments(clean(b.get('text'),400000,True),keyword) if source=='comments' else acquisition.search(source,clean(b.get('region')),keyword,number(b.get('page',1)))
     return list(map(sanitize,items))
@@ -63,19 +72,93 @@ def batch(b:dict,u=Depends(current)):
     rows=b.get('rows')
     if not isinstance(rows,list) or not 1<=len(rows)<=1000:fail('单次导入 1–1000 条')
     with db(True) as c:
+        pool=b.get('pool') is True
+        if pool:admin(u)
+        auto=u['role']=='admin' and not b.get('owner') and not pool
         target=owner(c,u,b.get('owner'))
-        ids=[i for row in rows if (i:=add(c,u,sanitize(row),target))]
+        ids=[]
+        for row in rows:
+            i=add(c,u,sanitize(row),target,auto)
+            if not i:continue
+            extra.profile(c,i,row,STAGES[0])
+            if pool:extra.offer(c,i,u)
+            else:extra.first_task(c,i,get(c,'leads',i)['owner'])
+            ids.append(i)
         log(c,u,'导入线索',len(ids))
     return dict(added=len(ids),skipped=len(rows)-len(ids),ids=ids)
 
+@router.get('/crm/routing')
+def routing(u=Depends(current)):
+    with db() as c:
+        return dict(mode=setting(c,'crm_routing','manual'),hours=int(setting(c,'crm_follow_hours','0')),
+                    pool=one(c,'SELECT COUNT(*) n FROM crm_pool')['n'],channels=extra.CONTACT_CHANNELS)
+
+@router.put('/crm/routing')
+def configure(b:dict,u=Depends(current)):
+    admin(u)
+    mode=choice(b.get('mode'),['round_robin','manual'])
+    hours=number(b.get('hours'),0,720)
+    with db(True) as c:
+        setting_set(c,'crm_routing',mode)
+        setting_set(c,'crm_follow_hours',str(hours))
+        log(c,u,'修改客户分配规则',f'{mode} / {hours}h')
+    return {'ok':True}
+
+@router.post('/crm/claim')
+def claim(u=Depends(current)):
+    with db(True) as c:return {'id':extra.claim(c,u)}
+
+@router.post('/leads/{i}/pool')
+def pool(i:int,b:dict,u=Depends(current)):
+    admin(u)
+    with db(True) as c:
+        r=lead(c,u,i)
+        if r['version']!=b.get('version'):fail('客户资料已变化，请刷新',409)
+        extra.offer(c,i,u)
+    return {'ok':True}
+
+@router.put('/leads/{i}/identity')
+def identity(i:int,b:dict,u=Depends(current)):
+    with db(True) as c:
+        r=lead(c,u,i)
+        if r['version']!=b.get('version'):fail('客户资料已变化，请刷新',409)
+        extra.set_identity(c,u,r,b)
+        c.execute('UPDATE leads SET version=version+1 WHERE id=?',(i,))
+    return {'ok':True}
+
 @router.get('/leads')
-def items(q:str='',stage:str='',high:bool=False,page:int=1,limit:int=30,permission:str='',assignee:int=0,u=Depends(current)):
+def items(q:str='',stage:str='',high:bool=False,page:int=1,limit:int=30,permission:str='',assignee:int=0,
+          channel:str='',overdue:bool=False,pool:bool=False,u=Depends(current)):
     clause,args=visible(u)
     if q:
-        clause+=' AND instr(lower(name||company||phone||channel_id||note||city||source),lower(?))>0'
-        args.append(clean(q,180))
+        clause+=""" AND (instr(lower(name||company||phone||channel_id||note||city||source),lower(?))>0
+               OR EXISTS (SELECT 1 FROM crm_profiles p WHERE p.lead=leads.id AND
+                   instr(lower(p.group_name||p.tags||p.custom),lower(?))>0)
+               OR EXISTS (SELECT 1 FROM crm_identities ci WHERE ci.lead=leads.id AND
+                   instr(lower(ci.target),lower(?))>0))"""
+        args.extend([clean(q,180)]*3)
     if high:clause+=' AND score>=70'
-    for key,val in [('stage',stage),('permission',permission),('owner',assignee)]:
+    if overdue:
+        clause+=' AND EXISTS(SELECT 1 FROM tasks t WHERE t.lead=leads.id AND t.done=0 AND t.due<?)'
+        args.append(now())
+    if pool:
+        admin(u)
+        clause+=' AND EXISTS(SELECT 1 FROM crm_pool p WHERE p.lead=leads.id)'
+    if permission=='已拒绝':
+        clause+=" AND permission='已拒绝'"
+    elif permission or channel:
+        if permission:choice(permission,['已授权','待确认'])
+        clause+=" AND permission!='已拒绝' AND "
+        if permission=='待确认':clause+='NOT '
+        clause+="""EXISTS(SELECT 1 FROM crm_identities ci WHERE ci.lead=leads.id
+                    AND ci.permission='已授权' AND ci.expires>?"""
+        args.append(now())
+        if channel:
+            clause+=' AND ci.channel=?'
+            args.append(choice(channel, extra.CONTACT_CHANNELS))
+        clause+=')'
+        if channel:clause+=' AND NOT EXISTS(SELECT 1 FROM crm_pool p WHERE p.lead=leads.id)'
+    for key,val in [('stage',stage),('owner',assignee)]:
         if val:
             clause+=f' AND {key}=?'
             args.append(val)
@@ -84,17 +167,19 @@ def items(q:str='',stage:str='',high:bool=False,page:int=1,limit:int=30,permissi
     with db() as c:
         total=one(c,'SELECT COUNT(*) n FROM leads WHERE '+clause,*args)['n']
         rows=allrows(c,'SELECT * FROM leads WHERE '+clause+' ORDER BY updated DESC,id DESC LIMIT ? OFFSET ?',*args,limit,(page-1)*limit)
+        extra.enrich(c,rows)
         return dict(total=total,items=rows)
 
 @router.get('/leads/{i}')
 def detail(i:int,u=Depends(current)):
     with db() as c:
         r=lead(c,u,i)
+        extra.enrich(c,[r])
         return dict(lead=r,events=allrows(c,'SELECT * FROM events WHERE lead=? ORDER BY id DESC LIMIT 300',i),
             tasks=allrows(c,'SELECT * FROM tasks WHERE lead=? ORDER BY due',i))
 
 def stop_jobs(c,i):
-    c.execute("UPDATE jobs SET status='cancelled',result='客户授权、联系人或负责人发生变更' WHERE lead=? AND status IN ('pending','queued','manual')",(i,))
+    extra.stop_contact(c,i)
 
 @router.put('/leads/{i}')
 def change(i:int,b:dict,u=Depends(current)):
@@ -106,19 +191,17 @@ def change(i:int,b:dict,u=Depends(current)):
         if duplicate(c,r,i):fail('已存在相同的客户或联系方式',409)
         stage=choice(v['stage'],STAGES)
         user=owner(c,u,v['owner'])
-        permit=choice(v['permission'],['待确认','已授权','已拒绝'])
-        proof=clean(v['proof'],500)
+        choice(v['permission'],['待确认','已授权','已拒绝'])
         changed=any(r[k]!=old[k] for k in ('channel_id','phone'))
-        if changed and permit=='已授权' and proof==old['proof']:
-            permit='待确认'
-            proof=''
-        if old['permission']=='已拒绝' and permit!='已拒绝':
-            admin(u)
-            if permit!='已授权' or not proof or proof==old['proof']:fail('请登记客户重新授权的依据')
-        if permit=='已授权' and (not proof or not (r['phone'] or r['channel_id'])):fail('请填写可联系的号码或账号及客户授权依据')
-        if changed or user!=old['owner'] or permit!=old['permission']:stop_jobs(c,i)
-        c.execute('UPDATE leads SET name=?,company=?,phone=?,channel_id=?,city=?,source=?,note=?,stage=?,owner=?,permission=?,proof=?,updated=?,version=version+1 WHERE id=?',
-            (*(r[k] for k in fields),stage,user,permit,proof,now(),i))
+        if changed or user!=old['owner']:stop_jobs(c,i)
+        if changed:extra.invalidate_changed(c,old,r)
+        if 'permission' in b:extra.legacy_consent(c,u,old,b)
+        elif changed and old['permission']!='已拒绝':extra.refresh_summary(c,i)
+        extra.profile(c,i,b,stage)
+        if user!=old['owner']:c.execute('DELETE FROM crm_pool WHERE lead=?',(i,))
+        c.execute('UPDATE leads SET name=?,company=?,phone=?,channel_id=?,city=?,source=?,note=?,stage=?,owner=?,updated=?,version=version+1 WHERE id=?',
+            (*(r[k] for k in fields),stage,user,now(),i))
+        permit=get(c,'leads',i)['permission']
         if old['note']!=r['note']:
             c.execute('UPDATE leads SET score=?,reason=? WHERE id=?',(r['score'],r['reason'],i))
         if user!=old['owner']:c.execute('UPDATE tasks SET owner=? WHERE lead=? AND done=0',(user,i))
@@ -140,10 +223,9 @@ def incoming(c,i,author,kind,body):
     r=get(c,'leads',i)
     event(c,i,author,kind,body)
     if kind in ('客户消息','来电','通话记录','短信回复'):
-        score,reason=score_lead(body)
+        score,reason=intent_for_update(c,i,body)
         if re.search(r'退订|别再联系|不要再联系|拒绝营销|不要联系|请勿联系|^STOP$',body,re.I):
-            stop_jobs(c,i)
-            c.execute("UPDATE leads SET permission='已拒绝',proof='客户退订',version=version+1 WHERE id=?",(i,))
+            extra.deny_all(c,i,'客户退订')
             score,reason=0,'客户已退订'
         if score>=70 and r['score']<70 and r['permission']!='已拒绝':
             task(c,'高意向客户 · 确认需求并跟进',r['owner'],now()+3600,i)

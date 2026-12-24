@@ -1,10 +1,12 @@
+import {salesAgents, insightText} from './sales_assist.js'
 // Website conversations never enter browser storage. Poll only the active
 // workspace and preserve staff drafts in memory while switching visitors.
 export function inbox(root, ctx) {
   const {api, user, icon, icons, esc, fmt, toast, go} = ctx
   const admin = user.role === 'admin'
   const find = s => root.querySelector(s)
-  let disposed = false, tab = ctx.params?.tab === 'settings' ? 'settings' : 'messages'
+  let disposed = false, tab = ctx.params?.tab === 'settings' ? 'settings' :
+    (admin && ctx.params?.tab === 'agents' ? 'agents':'messages'), loadedAgents = false
   let selected = null, info = null, current = null, pending = false
   let detailController, listController, latestList = '', latestMessages = '', dirty = false
   const drafts = new Map()
@@ -20,7 +22,8 @@ export function inbox(root, ctx) {
     '</textarea><button type="button" class="btn sm" data-copy="'+key+'">'+icon('copy')+button+'</button></span></label>'
   const state = '<div class="row between jw-ib-toolbar"><div class="tabs-flow" aria-label="客服管理">'+
     '<button type="button" data-tab="messages">访客会话 <span data-badge></span></button>'+
-    '<button type="button" data-tab="settings">接待与接入</button></div>'+
+    '<button type="button" data-tab="settings">接待与接入</button>'+
+    (admin?'<button type="button" data-tab="agents">销售智能体</button>':'')+'</div>'+
     '<div class="row"><span data-enabled></span><button type="button" class="btn sm" data-refresh>'+icon('refresh-cw')+'刷新</button></div></div>'
   root.innerHTML = '<div class="stack jw-ib">'+state+
     '<div class="notice-box warning" role="status" hidden data-warning></div>'+
@@ -32,7 +35,7 @@ export function inbox(root, ctx) {
     '<div class="row quiet"><label><input type="checkbox" data-unread>只看未读</label><span data-count></span></div></div>'+
     '<div class="jw-ib-list" aria-label="访客列表"><div class="empty-flow">读取中…</div></div></div>'+
     '<section class="jw-ib-right" aria-label="当前对话">'+empty('messages-square','选择一位访客','在这里查看会话记录，也可以接手回复。')+'</section></div>'+
-    '<div data-page="settings" class="grid2" hidden></div></div>'
+    '<div data-page="settings" class="grid2" hidden></div><div data-page="agents" hidden></div></div>'
   const warn = find('[data-warning]'), reload = find('[data-refresh]'), list = find('.jw-ib-list')
   const panel = find('.jw-ib-right'), setup = find('[data-page=settings]')
   const search = find('input[type=search]'), unread = find('[data-unread]')
@@ -50,9 +53,13 @@ export function inbox(root, ctx) {
       b.classList.toggle('on', on)
       b.setAttribute('aria-pressed', String(on))
     })
-    if (next === 'settings') {
+    if (next !== 'messages') {
       detailController?.abort()
       find('[data-off]').hidden = true
+      if (next === 'agents' && admin && !loadedAgents) {
+        loadedAgents = true
+        salesAgents(find('[data-page=agents]'), ctx)
+      }
     } else {
       find('[data-off]').hidden = !info || info.enabled
       if (selected && !document.hidden) loadMessages()
@@ -93,6 +100,7 @@ export function inbox(root, ctx) {
       '<header class="row between"><div class="summary"><h3 class="long" data-name></h3><div class="quiet" data-state>正在加载会话…</div></div>'+
       '<div class="row"><button type="button" class="flat" data-crm>'+icon('contact-round')+'客户档案</button>'+
       '<button type="button" class="btn sm" data-switch disabled>切换接待</button></div></header>'+
+      '<details class="jw-ib-facts" hidden><summary>沟通摘要 · 仅内部可见</summary><div class="hint" data-facts></div><div class="hint" data-next></div></details>'+
       '<div class="jw-ib-history" role="log" aria-label="会话消息"></div>'+
       '<form class="jw-ib-compose" hidden><textarea rows="3" maxlength="2000" required aria-label="人工回复" placeholder="回复当前访客，请避免发送内部信息"></textarea>'+
       '<div class="row between"><span class="quiet">Ctrl + Enter 发送</span><button class="btn primary" type="submit">'+icon('send')+'发送回复</button></div></form>'+
@@ -141,6 +149,13 @@ export function inbox(root, ctx) {
     find('[data-state]').textContent = current.takeover ? '人工接待中' : '自动接待中'
     find('[data-crm]').hidden = !item.lead
     const toggle = find('[data-switch]')
+    const card = current.insight
+    find('.jw-ib-facts').hidden = !card
+    if (card) {
+      find('[data-facts]').textContent = insightText(card) || '暂未提取到具体需求'
+      find('[data-next]').textContent = '下一步 · '+card.suggestion
+      find('.jw-ib-facts summary').textContent = '沟通摘要 · '+Number(card.count)+' 条客户原话 · 仅内部可见'
+    }
     toggle.disabled = pending
     toggle.textContent = current.takeover ? '恢复自动接待' : '人工接管'
     find('.jw-ib-compose').hidden = !current.takeover
@@ -177,6 +192,9 @@ export function inbox(root, ctx) {
       find('[data-state]').textContent = '读取失败，请刷新'
       find('.jw-ib-compose').hidden = true
       find('.jw-ib-auto').hidden = true
+      find('.jw-ib-facts').hidden = true
+      find('[data-facts]').textContent = ''
+      find('[data-next]').textContent = ''
       find('.jw-ib-history').textContent = ''
       latestMessages = ''
       showWarning(e.message)
@@ -227,7 +245,8 @@ export function inbox(root, ctx) {
         '<p class="hint">仅管理员可修改接待设置。</p>')+'</form>'+
       '<div class="line-flow"></div><div class="stack thin"><h3>助手人设</h3><p class="hint copy-text" data-agent></p>'+
       '<div class="row"><button type="button" class="s-link" data-knowledge>'+icon('book-open-text')+'维护知识库</button>'+
-      '<button type="button" class="s-link" data-agent-link>'+icon('settings-2')+'助手设置</button></div></div>'+
+      '<button type="button" class="s-link" data-agent-link>'+icon('settings-2')+'助手设置</button>'+
+      (admin?'<button type="button" class="s-link" data-manage-agents>'+icon('bot')+'管理产品智能体</button>':'')+'</div></div>'+
       '<p class="hint">接待前请核对对外口径。避免在可检索材料中放入个人资料、内部价格或未公开的合同。</p></section>'+
       '<section class="card pad stack"><div class="row between"><h3 class="row">'+icon('globe')+'官网接入</h3>'+
       '<a class="btn sm" target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+icon('external-link')+'预览入口</a></div>'+
@@ -270,6 +289,7 @@ export function inbox(root, ctx) {
     }
     find('[data-knowledge]').onclick = () => go('knowledge')
     find('[data-agent-link]').onclick = () => go('settings')
+    if (admin) find('[data-manage-agents]').onclick = () => showPage('agents')
     setup.querySelectorAll('[data-copy]').forEach(button => {
       button.onclick = async () => {
         const value = find('[data-text="'+button.dataset.copy+'"]').value

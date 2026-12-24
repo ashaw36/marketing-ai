@@ -1,5 +1,7 @@
 import {mountAcquire} from './acquire.js'
 import {mountVideo} from './video.js'
+import {queue} from './queue.js'
+import {wecom} from './wecom.js'
 import {inbox} from './inbox.js'
 import {mountKnowledge} from './knowledge.js'
 import {mountLeads,mountTasks} from './crm.js'
@@ -11,10 +13,10 @@ const shell=$('#app')
 let state={},dispose,active
 const nav=[
  ['概览',['home','工作台','layout-dashboard','查看团队进度，安排今天的营销工作']],
- ['内容营销',['create','AI 内容创作','feather','生成短视频脚本、原创选题和品牌问答'],['video','视频工作室','clapperboard','用图片、视频和口播制作竖屏成片'],['library','我的文稿','files','管理自己保存的文案与工作记录'],['publish','矩阵发布','send','选择渠道、安排时间，跟踪发布回执']],
- ['客户与销售',['acquire','精准获客','scan-search','查找目标商家，整理咨询评论和客户表格'],['leads','客户管理','contact-round','管理线索、客户沟通和销售跟进'],['inbox','在线客服','headset','接待官网访客，在需要时转给销售人员'],['tasks','销售任务','list-checks','安排下一次跟进并跟踪完成情况'],['campaign','私域与外呼','messages-square','面向已授权客户安排沟通、短信和外呼']],
+ ['内容营销',['create','AI 内容创作','feather','生成短视频脚本、原创选题和品牌问答'],['video','视频工作室','clapperboard','用图片、视频和口播制作竖屏成片'],['queue','生成任务','list-checks','查看后台进度，重新尝试中断的创作'],['library','我的文稿','files','管理自己保存的文案与工作记录'],['publish','矩阵发布','send','选择渠道、安排时间，跟踪发布回执']],
+ ['客户与销售',['acquire','精准获客','scan-search','查找目标商家，整理咨询评论和客户表格'],['leads','客户管理','contact-round','管理线索、客户沟通和销售跟进'],['inbox','在线客服','headset','接待官网访客，在需要时转给销售人员'],['wecom','微信客服','messages-square','接待微信咨询，核对客户身份和回复状态'],['tasks','销售任务','list-checks','安排下一次跟进并跟踪完成情况'],['campaign','私域与外呼','messages-square','面向已授权客户安排沟通、短信和外呼']],
  ['企业服务',['knowledge','企业知识库','book-open-text','维护团队资料，通过引用核对回答'],['hr','招聘助手','user-round-search','整理岗位需求、简历证据与面试提纲'],['legal','合同助手','scale','定位合同风险，准备协商和复核材料']],
- ['管理',['settings','空间设置','settings-2','管理成员、销售助手和外部服务']]
+ ['管理',['ops','运行与备份','activity','检查队列、运行告警与数据备份'],['contacts','企微客户联系','contact-round','同步已授权企业成员的外部联系人'],['settings','空间设置','settings-2','管理成员、销售助手和外部服务']]
 ]
 const pages=Object.fromEntries(nav.flatMap(([group,...items])=>items.map(([id,name,icon,desc])=>[id,{id,name,icon,desc,group}])))
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -73,12 +75,13 @@ function auth(){
  }
 }
 function navItem(id){
+ if(['contacts','ops'].includes(id)&&state.user.role!=='admin')return ''
  const item=pages[id]
  return '<button class="nav-item" data-jump="'+id+'">'+icon(item.icon)+item.name+'</button>'
 }
 function drawShell(){
  document.body.classList.remove('show-nav')
- shell.innerHTML='<aside class="shell-nav"><div class="side-brand">'+word+'</div><div class="org row" style="flex-wrap:nowrap">'+icon('building-2')+'<span title="'+esc(state.org)+'">'+esc(state.org)+'</span></div><nav>'+nav.slice(0,-1).map(([group,...items],idx)=>(idx?'<div class="menu-head">'+group+'</div>':'<div style="height:6px"></div>')+items.map(i=>navItem(i[0])).join('')).join('')+
+ shell.innerHTML='<aside class="shell-nav"><div class="side-brand">'+word+'</div><div class="org row" style="flex-wrap:nowrap">'+icon('building-2')+'<span title="'+esc(state.org)+'">'+esc(state.org)+'</span></div><nav>'+nav.slice(0,-1).concat(state.user.role==='admin'?[nav.at(-1).slice(0,-1)]:[]).map(([group,...items],idx)=>(idx?'<div class="menu-head">'+group+'</div>':'<div style="height:6px"></div>')+items.map(i=>navItem(i[0])).join('')).join('')+
  '</nav><div class="profile">'+navItem('settings')+'<div class="person"><div class="avatar">'+esc([...state.user.name][0])+'</div><div style="min-width:0"><strong>'+esc(state.user.name)+'</strong><div class="muted">'+(state.user.role==='admin'?'管理员':'销售成员')+'</div></div><button class="flat push" id="exit" title="退出登录" aria-label="退出登录">'+icon('log-out')+'</button></div></div></aside>'+
  '<button class="dimmer" aria-label="关闭导航"></button><main class="app-main"><header class="topbar"><button class="flat menu-toggle" aria-label="打开导航">'+icon('menu')+'</button><div class="crumb"></div><div class="model-pill push"><span class="dot"></span>'+esc(state.model)+'</div><button class="flat" data-jump="tasks" title="销售任务">'+icon('calendar-check-2')+'<span class="hide-m">任务</span></button></header><div class="main-wrap"><div class="heading"></div><div id="page"></div></div></main>'
  $('#exit').onclick=async()=>{await api('/logout',{method:'POST'});location.replace('/')}
@@ -105,7 +108,7 @@ function view(page,params={}){
  $('#page').replaceChildren(root)
  root.innerHTML='<div class="initial">加载中…</div>'
  window.scrollTo(0,0)
- const handler={home,create:writing,library,publish:distribution,campaign:distribution,settings,inbox,video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks}[page]
+ const handler={home,create:writing,queue,library,publish:distribution,campaign:distribution,settings,inbox,wecom,ops:async(root,ctx)=>(await import('./ops.js')).ops(root,ctx),contacts:async(root,ctx)=>(await import('./contacts.js')).contacts(root,ctx),video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks}[page]
  const options={...state,mode:page,params,api,go,toast,title:params.title,script:params.script,refresh,icon,esc,icons,fmt,jump,field}
  const showErr=e=>{if(root.isConnected){root.innerHTML='<div class="card empty-flow">'+esc(e.message)+jump(page,'重新加载','refresh-cw')+'</div>';icons()}}
  try{

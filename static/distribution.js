@@ -7,13 +7,13 @@ const statuses = {
   cancelled: ['已取消','gray']
 }
 const kindText = {contact:'客户触达', publish:'内容发布', avatar:'数字人制作'}
-const labels = {approve:'批准并排期', manual:'转人工处理', complete:'登记完成', cancel:'取消任务'}
+const labels = {approve:'批准并排期', manual:'转人工处理', complete:'登记完成', cancel:'取消任务', archive:'核实未执行'}
 const rules = {
-  approve:['pending'], manual:['pending'], complete:['manual','uncertain'], cancel:['pending','queued','manual']
+  approve:['pending'], manual:['pending'], complete:['manual','uncertain'], cancel:['pending','queued','manual'], archive:['uncertain']
 }
-const isPhone = channel => ['短信','AI 外呼'].includes(channel)
-const canReach = (r, channel) => r.permission === '已授权' && Boolean(r.proof?.trim()) &&
-  (isPhone(channel) ? /^\+?\d{5,18}$/.test(r.phone) : !!r.channel_id?.trim())
+const grant = (r, channel) => r.identities?.find(x=>x.channel===channel && x.permission==='已授权')
+const canReach = (r, channel, due = 0) => !r.in_pool && r.permission !== '已拒绝' &&
+  (grant(r,channel)?.expires || 0) > Math.max(Date.now()/1000,due || 0)
 const customerName = r => r.company || r.name || r.channel_id || r.phone || '客户 #' + r.id
 const isoDate = ms => new Date(ms - new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16)
 const when = unix => new Date(unix*1000).toLocaleString('zh-CN',{
@@ -197,7 +197,8 @@ export async function distribution(root,ctx) {
       '<p class="hint">正在查找已授权客户…</p>' : !total ? '<div class="inset hint">暂无匹配的已授权客户。可在客户管理中核对授权依据及联系方式。</div>' :
       `<div class="stack thin"><div class="scroll-flow">${hits.map(r => {
         const ok = canReach(r,channel)
-        const target = ok ? (isPhone(channel) ? r.phone : r.channel_id) : (isPhone(channel) ? '缺少有效号码或授权依据' : '缺少社媒账号或授权依据')
+        const auth = grant(r,channel)
+        const target = ok ? [auth.target,auth.scope,'有效至 '+when(auth.expires)].join(' · ') : '本渠道未授权或已到期'
         return `<label class="pick"><input type="checkbox" value="${Number(r.id)}"${ok?'':' disabled'}${picked.has(r.id)?' checked':''}>
           <span class="summary long">${esc(customerName(r))}<br><span class="muted">${esc(target)}</span></span>
           ${r.score>=70?'<span class="tag">高意向</span>':''}</label>`
@@ -215,7 +216,7 @@ export async function distribution(root,ctx) {
     hits=[]
     targets()
     if (!channel) { searching = false; return }
-    const query = new URLSearchParams({q:$('#dist-search').value.trim(), permission:'已授权',page:queryPage,limit:20})
+    const query = new URLSearchParams({q:$('#dist-search').value.trim(), permission:'已授权',channel,page:queryPage,limit:20})
     try {
       const result = await api('/leads?' + query)
       if (current!==lookup || !root.isConnected) return
@@ -224,7 +225,7 @@ export async function distribution(root,ctx) {
       let modified = false
       for (const r of hits) {
         const previous = picked.get(r.id)
-        if (previous && (!canReach(r,channel) || previous.phone!==r.phone || previous.channel_id!==r.channel_id)) {
+        if (previous && (!canReach(r,channel) || previous.version!==r.version)) {
           picked.delete(r.id)
           modified = true
         }
@@ -247,10 +248,10 @@ export async function distribution(root,ctx) {
     let notice = ''
     if (selectedCustomer) {
       if (canReach(selectedCustomer,channel) && channel && allowInitial) picked.set(selectedCustomer.id,selectedCustomer)
-      else if (!selectedCustomer.proof || selectedCustomer.permission!=='已授权') {
+      else if (selectedCustomer.permission!=='已授权' || selectedCustomer.in_pool) {
         notice = hint(customerName(selectedCustomer)+' 尚未授权或已拒绝联系，本次已排除。',true)
       } else if (channel && !canReach(selectedCustomer,channel)) {
-        notice = hint(customerName(selectedCustomer)+' 缺少本渠道所需的联系方式，请先补充客户资料。',true)
+        notice = hint(customerName(selectedCustomer)+' 缺少本渠道的有效授权，请先核对客户资料。',true)
       }
     }
     if (!allowInitial && channel) notice += '<p class="hint">渠道已更改，请重新核对并勾选客户。</p>'
@@ -329,8 +330,12 @@ export async function distribution(root,ctx) {
     }
     if (submit && (!selected.length || contact && !recipients.length)) return toast('请先选择账号和目标','error')
     if (selected.length>200 || recipients.length>200) return toast('单批最多 200 项','error')
+    if (contact && recipients.some(r=>!canReach(r,selected[0]?.channel,time))) {
+      return toast('部分客户的渠道授权已过期或未覆盖排期，请重新核对','error')
+    }
     const payload = {kind,title:title.value.trim(), body:body.value.trim(), video_id:v, due:time,
-      accounts:selected.map(a=>a.id), leads:recipients.map(r=>r.id)}
+      accounts:selected.map(a=>a.id), leads:recipients.map(r=>r.id),
+      versions:Object.fromEntries(recipients.map(r=>[r.id,r.version]))}
     const html = `<div class="inset stack thin">
       <div class="row"><span class="tag">${kindText[kind]}</span><span class="muted">${esc(dateLabel())}</span></div>
       <strong>${esc(payload.title)}</strong>
@@ -338,7 +343,7 @@ export async function distribution(root,ctx) {
       </div><div class="stack thin"><b>账号 · ${selected.length}</b>
       <div class="scroll-flow">${selected.map(a=>`<div>${esc(a.channel)} · ${esc(a.name)} · ${esc(a.remote_id)}</div>`).join('')||'尚未选择'}</div></div>
       ${contact ? `<div class="stack thin"><b>客户 · ${recipients.length}</b><div class="scroll-flow">
-        ${recipients.map(r=>`<div>${esc(customerName(r))} · ${esc(isPhone(selected[0]?.channel)?r.phone:r.channel_id)}</div>`).join('')||'尚未选择'}</div></div>`:''}
+        ${recipients.map(r=>`<div>${esc(customerName(r))} · ${esc(grant(r,selected[0]?.channel)?.target)} · ${esc(grant(r,selected[0]?.channel)?.scope)}</div>`).join('')||'尚未选择'}</div></div>`:''}
       ${hint('本次仅提交审核。通过管理员确认后才会进入执行队列。')}`
     openDialog(submit?'确认提交审核':'任务预览',html,'确认提交',submit ? async () => {
       if (submitted) throw new Error('此内容已经提交，请先检查队列')
@@ -374,6 +379,8 @@ export async function distribution(root,ctx) {
        <span class="muted">#${Number(j.id)}</span></div>
        <div class="row hint"><span>${kindText[j.kind]} · ${esc(j.channel)} · ${esc(j.account_name)}</span>
        <span>${icon('calendar-clock')} ${esc(when(j.due))}</span></div>${target}
+       ${j.lead && ['pending','queued','manual'].includes(j.status) ? '<div class="hint">'+esc(j.consent_scope || '待核查授权')+' · '+
+         (j.consent_state==='已授权' && j.consent_expires*1000>Date.now()?'有效至 '+esc(when(j.consent_expires)):'授权失效，禁止执行')+'</div>' : ''}
        ${j.result?`<div class="hint copy-text">${esc(j.result)}</div>`:''}
        ${full?details:`<details><summary>查看内容与记录</summary>${details}
           <div class="row">${button('copy-'+j.id,'复制正文','copy','s-link')}</div></details>`}
@@ -439,16 +446,17 @@ export async function distribution(root,ctx) {
       approve:'批准后，已到期的任务可能立即对外发布、发送消息或拨打电话。请逐项核实内容、授权范围、目标和执行时间。',
       manual:'仅将任务交给人工执行，系统不会自动发送。请在实际操作后登记执行结果。',
       complete:'仅在确认已实际完成，或已核实渠道送达后登记。所填记录将应用到所有选中任务。',
+      archive:'仅在已确认渠道未执行时归档。此操作不会撤销外部任务，也不会自动重新投递。',
       cancel:'取消后将从待执行任务中移除，已取消的任务无法重新开启。'
     }
     const content = hint(descriptions[action], action!=='manual') +
       `<div class="stack">${rows.map(j=>`<div class="inset">${jobContent(j,true)}</div>`).join('')}</div>` +
-      (action==='complete'?`<label class="field">执行结果与凭据<textarea id="dist-proof" rows="3" maxlength="1000"
+      (['complete','archive'].includes(action)?`<label class="field">执行结果与凭据<textarea id="dist-proof" rows="3" maxlength="1000"
         placeholder="填写渠道、执行时间、结果或回执编号" required></textarea></label>`:'') +
       (action==='approve'?`<label class="pick"><input type="checkbox" id="dist-ack">已逐项核对账号、收件人、内容和时间，同意实际执行</label>`:'')
     openDialog(labels[action] + ' · ' + rows.length + ' 项', content, '确认'+labels[action], async () => {
       const result = $('#dist-proof')?.value.trim() || ''
-      if (action==='complete' && !result) throw new Error('请填写执行结果')
+      if (['complete','archive'].includes(action) && !result) throw new Error('请填写执行结果')
       if (action==='approve' && !$('#dist-ack').checked) throw new Error('请先确认已核对执行内容')
       await api('/jobs/review',{method:'POST',body:{ids:rows.map(j=>j.id),action,result}})
       toast('已更新 ' + rows.length + ' 项任务')

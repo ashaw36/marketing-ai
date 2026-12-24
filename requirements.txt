@@ -21,6 +21,7 @@ pillow==12.3.0
 pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
+pycryptodome==4.8.0
 pypdf==7.1.1
 python-docx==1.2.0
 python-dotenv==1.2.3

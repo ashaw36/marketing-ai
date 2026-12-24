@@ -1,3 +1,4 @@
+import {salesCard} from './sales_assist.js'
 // Text returned by people, files and models is inserted only through escaped text.
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -21,9 +22,10 @@ const scoreTag = lead => tag((Number(lead.score) >= 70 ? '高意向 · ' : '') +
 const date = value => new Date(value * 1000).toLocaleString('zh-CN', {
   year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false
 }).replaceAll('/', '-')
-const phoneLinks = r => /^\+?\d{5,18}$/.test(r.phone) && r.permission === '已授权' ?
-  '<a class="crm-link" href="tel:' + esc(r.phone) + '">' + ico('phone') + '拨号</a>' +
-  '<a class="crm-link" href="sip:' + esc(r.phone) + '">MicroSIP</a>' : ''
+const effective = (r,x) => !r.in_pool && r.permission !== '已拒绝' && x.permission === '已授权' && x.expires*1000 > Date.now()
+const phoneLinks = x => /^\+?\d{5,18}$/.test(x.target) ?
+  '<a class="crm-link" data-call-until="' + x.expires + '" href="tel:' + esc(x.target) + '">' + ico('phone') + '拨号</a>' +
+  '<a class="crm-link" data-call-until="' + x.expires + '" href="sip:' + esc(x.target) + '">MicroSIP</a>' : ''
 const submit = (text, icon = 'check') => '<button type="submit" class="btn primary">' + ico(icon) + esc(text) + '</button>'
 const input = (name, title, value, placeholder = '') =>
   '<label>' + esc(title) + '<input name="' + name + '" maxlength="300" placeholder="' + esc(placeholder) + '" value="' + esc(value) + '"></label>'
@@ -186,23 +188,62 @@ function common(root, ctx) {
 
 export function mountLeads(root, ctx) {
   const {api, user, stages, toast, go, params = {}} = ctx
-  const {area, main, panel, owner, members, admin, editor, showError, newTask, toggleTask, taskItem} = common(root,ctx)
+  const {area, main, panel, owner, members, admin, editor, showError, err, newTask, toggleTask, taskItem} = common(root,ctx)
   const size = 20
   let page = 1, ticket = 0, timer, detailTicket = 0, detail = null
+  let routing = null
   main.innerHTML = '<div class="card crm-list"><div class="crm-toolbar"><div><strong>客户列表</strong>' +
     '<span class="crm-total"></span></div><div>' +
+    (admin ? btn('routing','分配设置','sliders-horizontal') : '') +
+    btn('claim','领取客户','user-check','btn',true) +
     '<a class="btn" href="/api/export" download title="导出全部有权查看的客户">' + ico('file-down') + '导出全部</a>' +
     btn('acquire','批量获客','user-search') + btn('create','新增客户','user-round-plus','btn primary') + '</div></div>' +
     '<form class="crm-filters"><label class="crm-search">' + ico('search') +
-    '<input type="search" name="q" maxlength="180" placeholder="搜索企业、联系人、电话或需求" aria-label="搜索客户"></label>' +
+    '<input type="search" name="q" maxlength="180" placeholder="搜索企业、联系人、电话、分组或标签" aria-label="搜索客户"></label>' +
     '<select name="stage" aria-label="客户阶段">' + opt('', '全部阶段') + opts(stages) + '</select>' +
     '<select name="permission" aria-label="客户授权">' + opt('', '全部授权状态') + opts(permissions) + '</select>' +
     (admin ? '<select name="assignee" aria-label="归属成员">' + opt('', '全部负责人') + members(null, true) + '</select>' : '') +
+    (admin ? '<label class="crm-high"><input type="checkbox" name="pool">待领取</label>' : '') +
+    '<label class="crm-high"><input type="checkbox" name="overdue">跟进逾期</label>' +
     '<label class="crm-high"><input type="checkbox" name="high"' + (params.high === true || params.high === 'true' ? ' checked' : '') +
       '>高意向</label>' + btn('clear','重置','','crm-link') +
     '</form><div class="crm-results" aria-live="polite"></div></div>'
   const filters = main.querySelector('form'), results = main.querySelector('.crm-results')
   const count = main.querySelector('.crm-total')
+  async function loadRouting() {
+    routing = await api('/crm/routing')
+    const el = main.querySelector('[data-crm="claim"]')
+    el.disabled = routing.pool === 0
+    el.innerHTML = ico('user-check') + '领取客户 · ' + Number(routing.pool)
+    el.title = '按进入公海的顺序领取一位客户'
+    icons()
+    return routing
+  }
+  async function routingAction(id,b) {
+    if (b.disabled) return
+    b.disabled = true
+    try {
+      if (id==='claim') {
+        const record = await api('/crm/claim',{method:'POST',body:{}})
+        toast('已领取一位客户，待办已同步')
+        await Promise.all([reload(),openLead(record.id)])
+      } else {
+        const s = await loadRouting()
+        editor('客户分配设置',
+          '<label>新线索分配<select name="mode">' + opt('manual','由管理员分配',s.mode) +
+          opt('round_robin','自动轮流分配给在职销售',s.mode) + '</select></label>' +
+          '<small>适用于管理员批量导入及新接待的咨询。指定负责人或由销售自行录入时，保留指定归属。没有可用销售时由原负责人接收。</small>' +
+          '<label>导入与领取后首次跟进时限（小时）<input name="hours" type="number" required min="0" max="720" step="1" value="'+Number(s.hours)+'"></label>' +
+          '<small>设为 0 关闭提醒。设置后，新增客户会创建跟进任务，超时显示在客户列表和跟进任务中。</small>' +
+          '<div class="crm-note">公海有 '+Number(s.pool)+' 位待领取客户。管理员可在客户详情中将客户转入公海，销售按顺序领取后才可查看资料。</div>',
+          '保存设置',async data=>{
+            await api('/crm/routing',{method:'PUT',body:{mode:data.mode,hours:Number(data.hours)}})
+            return () => {toast('客户分配设置已更新');return reload()}
+          })
+      }
+    } catch(e){err(e)}
+    finally {if(id==='claim')loadRouting().catch(err);else b.disabled=false}
+  }
   const values = () => {
     const query = new URLSearchParams()
     for (const [key, value] of new FormData(filters)) if (value) query.set(key, key === 'high' ? 'true' : value)
@@ -211,14 +252,17 @@ export function mountLeads(root, ctx) {
   function row(r) {
     return '<tr data-open="' + Number(r.id) + '"><td><div class="crm-id"><span class="crm-initial">' +
       esc([...label(r)][0]) + '</span><div>' + btn('lead-' + r.id, label(r),'','crm-name') +
-      '<small>' + esc([r.company ? r.name : '',r.city].filter(Boolean).join(' · ') || r.source) + '</small></div></div></td>' +
+      '<small>' + esc([r.company ? r.name : '',r.city].filter(Boolean).join(' · ') || r.source) + '</small>' +
+      (r.group_name || r.tags.length ? '<small class="crm-segment">'+esc([r.group_name,...r.tags.slice(0,2)].filter(Boolean).join(' · '))+'</small>' : '') + '</div></div></td>' +
       '<td>' + esc(r.phone || r.channel_id || '暂无') + '<small>' + esc(r.phone && r.channel_id ? r.channel_id : r.source) + '</small></td>' +
       '<td title="' + esc(r.reason) + '">' + scoreTag(r) + '</td><td>' + stageTag(r.stage) + '</td>' +
-      '<td>' + permitTag(r.permission) + '</td><td>' + esc(owner(r.owner)) + '</td>' +
+      '<td>' + permitTag(r.permission) + '</td><td>' + (r.in_pool?tag('待领取','amber'):esc(owner(r.owner))) +
+      (r.overdue?'<small>'+tag(r.overdue+' 项逾期','red')+'</small>':'')+'</td>' +
       '<td><small>' + esc(date(r.updated)) + '</small></td><td>' + btn('lead-' + r.id, '跟进','chevron-right','crm-link crm-reverse') + '</td></tr>'
   }
   async function reload() {
     clearTimeout(timer)
+    loadRouting().catch(err)
     const request = ++ticket, query = values()
     const active = Boolean(query.size)
     query.set('page',page)
@@ -250,7 +294,6 @@ export function mountLeads(root, ctx) {
 
   function edit(r = {}) {
     const updating = Boolean(r.id)
-    const blocked = r.permission === '已拒绝'
     const profile = '<div class="crm-grid">' +
       input('company','企业名称',r.company,'企业或门店') + input('name','联系人',r.name,'姓名或昵称') +
       input('phone','电话',r.phone,'手机或座机号码') + input('channel_id','社媒账号',r.channel_id,'微信号等') +
@@ -259,16 +302,31 @@ export function mountLeads(root, ctx) {
       (updating ? '<label>销售阶段<select name="stage">' + opts(stages,r.stage) + '</select></label>' : '') +
       '</div><label>客户需求与备注<textarea name="note" rows="3" maxlength="6000" placeholder="记录客户的需求、预算或关注点">' +
       esc(r.note) + '</textarea></label>'
-    const consent = updating ? '<div class="crm-rule"></div><label>联系授权<select name="permission"' +
-      (blocked && !admin ? ' disabled' : '') + '>' +
-      opts(blocked ? ['已拒绝','已授权'] : permissions, r.permission) +
-      '</select></label><label>授权依据<textarea name="proof" rows="2" maxlength="500" placeholder="授权日期、渠道、同意范围与记录编号"' +
-      (blocked && !admin ? ' readonly' : '') + '>' + esc(r.proof) + '</textarea></label><small>' +
-      (blocked ? '客户已拒绝联系。仅管理员可凭新的授权记录重新开通。' :
-        '已授权时必须提供依据。更改联系方式、授权或归属会取消待执行的触达任务。') +
-      '</small>' : '<small>默认待确认。保存后可在客户详情中登记授权依据。</small>'
+    const consent =
+      '<div class="crm-rule"></div><div class="crm-grid">' +
+      input('group_name','客户分组',r.group_name,'如 华南经销商') +
+      input('tags','标签',r.tags?.join('，'),'使用逗号分隔') +
+      '</div><label>自定义字段<textarea name="custom" rows="3" placeholder="每行一项，例如：&#10;预计采购量：200 件&#10;交货地点：深圳">' +
+      esc(Object.entries(r.custom||{}).map(([k,v])=>k+'：'+v).join('\n'))+'</textarea></label>' +
+      (updating ? '<div class="crm-grid" data-sale><label>成交金额（元）<input name="money" type="number" min="0" max="9999999999.99" step="0.01" value="' +
+        (r.deal_cents==null?'':(r.deal_cents/100).toFixed(2)) + '"></label>' +
+        '<label>成交时间<input type="datetime-local" name="won_at" value="' + localDate(new Date(r.won_at ? r.won_at*1000 : Date.now())) + '"></label></div>' : '') +
+      '<small>联系授权需在客户详情中按渠道登记。更改电话、社媒账号或负责人将停止待执行的触达任务。</small>'
     const form = editor(updating ? '编辑客户' : '新增客户', profile + consent, updating ? '保存修改' : '创建客户', async data => {
-      const payload = {...data, owner:Number(data.owner || user.id)}
+      const custom = Object.create(null)
+      for (const raw of data.custom.split(/\r?\n/)) {
+        if(!raw.trim())continue
+        const pos = raw.search(/[:：]/), key = raw.slice(0,pos).trim(), value = raw.slice(pos+1).trim()
+        if(pos<1 || !key || !value || key in custom) throw new Error('请按「名称：内容」填写自定义字段，名称不可重复')
+        custom[key]=value
+      }
+      const payload = {...data, owner:Number(data.owner || user.id),custom,
+        tags:data.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)}
+      if(data.stage==='已成交'){
+        payload.deal_cents=data.money ? Math.round(Number(data.money)*100) : null
+        payload.won_at=data.won_at ? Math.floor(Date.parse(data.won_at)/1000) : null
+      }
+      delete payload.money
       if (!Object.entries(data).some(([k,v]) => ['name','company','channel_id','phone','note'].includes(k) && v.trim())) {
         throw new Error('请至少填写联系人、企业、电话、社媒账号或需求备注中的一项')
       }
@@ -287,10 +345,75 @@ export function mountLeads(root, ctx) {
       }
     })
     if (updating) {
-      const permission = form.elements.permission
-      permission.onchange = () => { form.elements.proof.required = permission.value === '已授权' }
-      permission.onchange()
+      const stage = form.elements.stage
+      stage.onchange = () => {form.querySelector('[data-sale]').style.display=stage.value==='已成交'?'grid':'none'}
+      stage.onchange()
     }
+  }
+
+  async function identityEditor(r,preset) {
+    const settings = routing || await loadRouting()
+    const channels=settings.channels
+    const form=editor('渠道身份与授权',
+      '<label>渠道<select name="channel">'+opts(channels,preset || channels.find(ch=>!r.identities.some(x=>x.channel===ch)))+'</select></label>' +
+      '<label>号码或平台账号<input required name="target" maxlength="300"></label>' +
+      '<label>联系授权<select name="permission">'+opts(permissions)+'</select></label>' +
+      '<label>允许的联系范围<input name="scope" maxlength="160" placeholder="如 本次试用预约及交付通知"></label>' +
+      '<label>授权有效至<input name="expires" type="datetime-local" max="2099-12-31T23:59"></label>'+
+      '<label>授权或拒绝依据<textarea name="proof" rows="3" maxlength="500" placeholder="登记日期、同意内容和可核查的记录编号"></textarea></label>' +
+      '<small>每个渠道单独登记。修改授权会停止此渠道等待中的任务。对已拒绝的渠道，管理员需凭新的授权记录重新启用。</small>',
+      '保存渠道',async data=>{
+        if(data.permission==='已授权' && !(Date.parse(data.expires)>Date.now()))throw new Error('请填写将来的授权截止时间')
+        await api('/leads/'+r.id+'/identity',{method:'PUT',body:{...data,version:r.version,
+          expires:data.expires?Math.floor(Date.parse(data.expires)/1000):0}})
+        return async()=>{toast('已保存渠道资料');await Promise.all([reload(),openLead(r.id,true)])}
+      })
+    const fields=form.elements
+    fields.permission.onchange=()=>{
+      const active=fields.permission.value==='已授权'
+      for(const key of ['scope','expires','proof'])fields[key].required=active
+      fields.expires.disabled=!active
+    }
+    fields.channel.onchange=()=>{
+      const ch=fields.channel.value, item=r.identities.find(x=>x.channel===ch)
+      fields.target.value=item?.target || (['人工电话','AI 外呼','短信'].includes(ch)?r.phone:'')
+      fields.target.readOnly=Boolean(item?.verified)
+      fields.permission.value=item?.permission==='已过期'?'待确认':item?.permission || '待确认'
+      fields.scope.value=item?.scope || ''
+      fields.proof.value=item?.proof || ''
+      fields.expires.value=item?.expires?localDate(new Date(item.expires*1000)):''
+      fields.permission.onchange()
+    }
+    fields.channel.onchange()
+  }
+
+  function channelPanel(r) {
+    const profile = [r.group_name,...r.tags].filter(Boolean).map(v=>tag(v,'blue')).join(' ')
+    const custom = Object.entries(r.custom).map(([k,v])=>'<div><small>'+esc(k)+'</small><b>'+esc(v)+'</b></div>').join('')
+    const won = r.stage==='已成交'?'<div class="crm-note">'+ico('badge-check')+
+      (r.deal_cents==null?'成交金额未登记':'成交金额 ¥'+(r.deal_cents/100).toLocaleString('zh-CN',{minimumFractionDigits:2}))+
+      (r.won_at?' · '+esc(date(r.won_at)):'')+'</div>':''
+    return (profile?'<div class="crm-wrap">'+profile+'</div>':'') + (custom?'<div class="crm-custom">'+custom+'</div>':'')+won+
+      '</div><section class="crm-identities"><div class="crm-split"><strong>渠道身份与授权</strong>'+
+      btn('identity','登记渠道','plus','btn')+'</div>'+
+      (r.in_pool?'<div class="crm-note">客户正在公海等待领取，暂停主动触达。</div>':'')+
+      (r.permission==='已拒绝'?'<div class="crm-warning">客户已拒绝所有营销联系。恢复单个渠道需管理员登记新依据。</div>':'')+
+      (r.legacy_permission?'<details><summary>旧版记录 · '+esc(r.legacy_permission)+'</summary><p>'+esc(r.legacy_proof || '无依据')+
+        '</p><small>仅供复核。请重新按渠道登记有效授权。</small></details>':'')+
+      (r.identities.map((x,index)=>{
+        const service=x.channel==='微信客服', enabled=effective(r,x)
+        const status=service?'仅限接待':x.permission
+        return '<div class="crm-channel"><div class="crm-split"><div class="crm-wrap"><b>'+esc(x.channel)+'</b>'+
+          permitTag(status)+(x.verified?tag('平台核实','blue'):'')+'</div>'+
+          (service?'':btn('identity-'+index,'修改','pencil','crm-link'))+'</div><span>'+esc(x.target)+'</span>'+
+          (service?'<small>该身份随官方咨询绑定，不授予站外营销权限。</small>':
+            '<small>'+esc([x.scope,x.expires?'有效至 '+date(x.expires):''].filter(Boolean).join(' · ') || '未登记授权范围')+'</small>'+
+            (x.proof?'<details><summary>查看依据</summary><p>'+esc(x.proof)+'</p></details>':'')+
+            (enabled?'<div class="crm-wrap">'+(x.channel==='人工电话'?phoneLinks(x):btn('out-'+x.channel,'创建触达任务','send','crm-link'))+'</div>':''))+
+          '</div>'
+      }).join('') || '<small>新增身份时请核实联系方式、允许的联系范围和授权期限。</small>')+
+      (r.permission!=='已拒绝'?'<div>'+btn('optout','登记全部退订','shield-off','crm-link crm-red')+'</div>':'')+
+      '</section><div data-sales-card></div>'
   }
 
   function remove(r) {
@@ -341,17 +464,12 @@ export function mountLeads(root, ctx) {
       esc([r.company ? r.name : '',r.city,r.source].filter(Boolean).join(' · ')) + '</small></div></div>' +
       btn('edit','编辑','pencil') + '</div><div class="crm-wrap">' + stageTag(r.stage) + scoreTag(r) + permitTag(r.permission) +
       '<small>' + esc(owner(r.owner)) + ' 负责</small></div><div class="crm-contacts"><div>联系电话<b>' +
-      esc(r.phone || '未填写') + '</b>' + phoneLinks(r) + '</div><div>社媒账号<b>' + esc(r.channel_id || '未填写') + '</b></div></div>' +
-      '<details><summary>需求、评分理由与授权依据</summary><p>' + esc(r.note || '暂无需求备注') +
-      '</p><p>评分依据 · ' + esc(r.reason) + '</p><p>授权依据 · ' + esc(r.proof || '未登记') + '</p></details>' +
-      (r.permission === '已授权' ? '<div class="crm-wrap">' +
-        btn('out-企业微信','企业微信','message-circle','btn',!r.channel_id) +
-        btn('out-短信','短信','messages-square','btn',!r.phone) +
-        btn('out-AI 外呼','AI 外呼','phone-call','btn',!r.phone) + '</div>' :
-        '<div class="crm-note">' + ico('shield-check') +
-        (r.permission === '已拒绝' ? '客户已拒绝联系，请停止营销触达。' : '尚未登记联系授权。') +
-        (admin || r.permission !== '已拒绝' ? btn('edit','编辑授权','','crm-link') : '') + '</div>') +
-      '</div><section class="crm-tasks"><div class="crm-split"><strong>待办任务 · ' + openTasks.length +
+      esc(r.phone || '未填写') + '</b></div><div>社媒账号<b>' + esc(r.channel_id || '未填写') + '</b></div></div>' +
+      '<details><summary>需求与评分理由</summary><p>' + esc(r.note || '暂无需求备注') +
+      '</p><p>评分依据 · ' + esc(r.reason) + '</p></details>' +
+      (admin && !r.in_pool?'<div>'+btn('pool','转入公海','users-round','crm-link')+'</div>':'')+
+      channelPanel(r) +
+      '<section class="crm-tasks"><div class="crm-split"><strong>待办任务 · ' + openTasks.length +
       '</strong>' + btn('task','新建任务','plus','crm-link') + '</div>' +
       openTasks.map(t => taskItem(t,true)).join('') + '</section>' +
       '<section class="crm-compose"><div class="crm-split"><strong>记录跟进</strong>' +
@@ -363,6 +481,8 @@ export function mountLeads(root, ctx) {
       '<section class="crm-history"><div class="crm-split"><strong>跟进时间线</strong><small>最近 ' + d.events.length +
       ' 条</small></div>' + timeline(d.events) + '</section><div class="crm-split"><small>客户 #' + Number(r.id) +
       ' · 建档于 ' + esc(date(r.created)) + '</small>' + (admin ? btn('delete','删除客户','trash-2','crm-link crm-red') : '') + '</div></div>'
+    const insight=panel.querySelector('[data-sales-card]')
+    salesCard(insight,ctx,r.id,()=>openLead(r.id,true)).catch(e=>showError(insight,e))
     if (recent?.body || r.note) panel.querySelector('#crm-text').placeholder =
       '粘贴原话或输入跟进纪要。留空时，助手会参考最新客户原话或需求备注。保存记录不会发送消息。'
     panel.querySelector('.crm-inner').scrollTop = scroll
@@ -412,6 +532,12 @@ export function mountLeads(root, ctx) {
     panel.innerHTML = ''
   }
   panel.onclick = async e => {
+    const call = e.target.closest('[data-call-until]')
+    if(call && Number(call.dataset.callUntil)*1000<=Date.now()){
+      e.preventDefault()
+      showError(panel.querySelector('.crm-identities'),new Error('电话授权已到期，请重新核实'))
+      return
+    }
     const b = e.target.closest('button')
     if (!b || b.disabled) return
     const id = b.dataset.crm
@@ -420,6 +546,24 @@ export function mountLeads(root, ctx) {
     const {lead:r, events} = detail
     const refresh = () => Promise.all([openLead(r.id,true), reload()])
     if (b.dataset.task) return toggleTask(b,refresh)
+    if (!id) return
+    if(id==='identity' || id.startsWith('identity-')){
+      const channel=id==='identity'?undefined:r.identities[Number(id.slice(9))]?.channel
+      return identityEditor(r,channel).catch(e=>showError(panel.querySelector('.crm-identities'),e))
+    }
+    if(id==='pool')return editor('将客户转入公海',
+      '<p class="crm-note">领取后，客户及未完成的待办将转给领取人。等待中的触达任务会取消，原销售将无法查看客户。</p>',
+      '确认转入',async ()=>{
+        await api('/leads/'+r.id+'/pool',{method:'POST',body:{version:r.version}})
+        return async()=>{panel.close();toast('客户已转入公海');await reload()}
+      })
+    if(id==='optout')return editor('确认全部退订',
+      '<p class="crm-warning">所有渠道的营销授权均将失效，并取消所有等待任务。已提交给渠道的任务需在渠道核查。</p>'+
+      '<label>退订依据<textarea required name="proof" maxlength="500" rows="2" placeholder="客户原话、日期或记录编号"></textarea></label>',
+      '确认退订',async data=>{
+        await api('/leads/'+r.id,{method:'PUT',body:{version:r.version,permission:'已拒绝',proof:data.proof}})
+        return async()=>{toast('已停止所有渠道营销触达');await refresh()}
+      })
     const compose = panel.querySelector('.crm-compose')
     const input = panel.querySelector('#crm-text')
     const select = panel.querySelector('#crm-kind')
@@ -441,7 +585,8 @@ export function mountLeads(root, ctx) {
     }
     if (id === 'draft' || id.startsWith('out-')) {
       if (r.permission === '已拒绝') return showError(compose, new Error('客户已拒绝联系'))
-      const channel = id === 'draft' ? (r.channel_id ? '企业微信' : '短信') : id.slice(4)
+      const channel = id === 'draft' ? r.identities.find(x=>x.channel!=='人工电话' && effective(r,x))?.channel : id.slice(4)
+      if(!channel)return showError(compose,new Error('请先为该客户登记有效渠道授权'))
       const body = id === 'draft' ? detail.answer.text : ''
       return go('campaign',{id:r.id,body,channel})
     }
@@ -469,7 +614,8 @@ export function mountLeads(root, ctx) {
       b.textContent = '生成中…'
       let result
       try {
-        result = await api('/generate',{method:'POST',body:{kind:id,prompt}})
+        const options=id==='sales'?{lead_id:r.id,include_memory:!!panel.querySelector('[data-sales-memory]')?.checked}:{}
+        result = await api('/generate',{method:'POST',body:{kind:id,prompt,options}})
       } finally { b.innerHTML = original }
       if (!output.isConnected || detail?.lead.id !== r.id) return
       detail.answer = {...result,type:id}
@@ -496,6 +642,7 @@ export function mountLeads(root, ctx) {
       return
     }
     const id = b.dataset.crm
+    if (id==='routing' || id==='claim') return routingAction(id,b)
     if (id === 'clear') {
       filters.reset()
       filters.elements.high.checked = false
@@ -513,7 +660,9 @@ export function mountLeads(root, ctx) {
   reload()
   if (Number(params.id) > 0) openLead(params.id)
   else if (params.create) edit()
+  const interval = setInterval(()=>{if (area.isConnected && !document.hidden && !panel.open && !area.querySelector('.crm-modal[open]'))reload()},60000)
   return () => {
+    clearInterval(interval)
     clearTimeout(timer)
     ticket++
     detailTicket++

@@ -26,7 +26,7 @@ def run_flows(page):
     find = page.locator
     password = secrets.token_urlsafe(20)
     problems = []
-    page.set_default_timeout(7000)
+    page.set_default_timeout(16000)
     page.on("pageerror", lambda error: problems.append(f"JS {error}"))
     page.on("response", lambda response: problems.append(f"HTTP {response.status} {response.url}") if response.status >= 400 else None)
     page.on("console", lambda msg: problems.append("Console " + msg.text) if msg.type == "error" else None)
@@ -37,8 +37,10 @@ def run_flows(page):
             problems.append(f"{name} horizontal overflow {size}")
 
     def navigate(name):
+        expect(find(".topbar")).to_be_visible()
         if find(".menu-toggle").is_visible():
             find(".menu-toggle").click()
+            expect(find("body")).to_have_class(re.compile("show-nav"))
         find(f'.nav-item[data-jump="{name}"]').click()
         expect(find(f'.nav-item.on[data-jump="{name}"]')).to_have_count(1)
 
@@ -79,8 +81,8 @@ def run_flows(page):
     def content():
         navigate("create")
         find('textarea[name="prompt"]').fill("面向工厂采购介绍小批量五金加工服务，邀请预约。")
-        post('#page form [type="submit"]', "generate")
-        expect(find(".writing")).to_have_value(re.compile("【口播】"))
+        post('#page form [type="submit"]', "generations")
+        expect(find(".writing")).to_have_value(re.compile("【口播】"),timeout=30000)
         find(".draft-title").fill("小批量五金加工")
         post('[data-op="save"]', "drafts")
         find('[data-op="video"]').click()
@@ -161,10 +163,35 @@ def run_flows(page):
         post(".kb-save", "drafts")
         fit(tab)
 
+    def pilot():
+        navigate("queue")
+        expect(find("[data-action=open]")).to_be_visible()
+        page.reload()
+        find("[data-action=open]").click()
+        expect(find(".writing")).to_have_value(re.compile("【口播】"),timeout=30000)
+        navigate("ops")
+        expect(find("#ops-backup")).to_be_disabled()
+        expect(find("#page")).to_contain_text("数据库可读")
+        navigate("contacts")
+        expect(find("#page")).to_contain_text("WECOM_CONTACT_SECRET")
+        expect(find("#page form button[type=submit], #page form button.primary")).to_be_disabled()
+        navigate("wecom")
+        find("[data-config]").click()
+        expect(find("[data-settings]")).to_contain_text("/api/wecom/callback")
+        navigate("acquire")
+        find('[data-source="amap"]').click()
+        expect(find("[data-aq-history]")).to_contain_text("团队已请求")
+        expect(find('[data-do="run"]')).to_be_disabled()
+        navigate("settings")
+        find('nav [data-setting="services"]').click()
+        expect(find("#page")).to_contain_text("WECOM_KF_ENABLED")
+
     def mobile():
         page.set_viewport_size({"width": 390, "height": 844})
         for name, selector in (("home", ".hero"), ("video", ".vs-phone"), ("leads", ".crm-results"),
-                               ("knowledge", ".kb-ask"), ("settings", "[data-setting='team']")):
+                               ("knowledge", ".kb-ask"), ("settings", "[data-setting='team']"),
+                               ("ops", "#ops-backup"), ("queue", "[data-action=open]"),
+                               ("wecom", "[data-config]"), ("contacts", "#page [aria-live]")):
             navigate(name)
             expect(find(selector)).to_be_visible()
             fit(name + " mobile")
@@ -186,7 +213,7 @@ def run_flows(page):
                        ("Comments + CRM + task", leads), ("Knowledge", knowledge),
                        ("HR", lambda: service("hr", "负责工业设备销售，要求熟悉企业客户跟进。")),
                        ("Legal", lambda: service("legal", "第九条 未提前书面通知的，本合同自动续约一年。")),
-                       ("Mobile", mobile), ("Sales login", login)):
+                       ("Pilot tools", pilot), ("Mobile", mobile), ("Sales login", login)):
         try:
             flow()
             print("PASS", name, flush=True)
@@ -211,8 +238,12 @@ def main():
                    AI_BASE_URL="", AI_API_KEY="", AI_MODEL="", SETUP_CODE="", COOKIE_SECURE="0",
                    DELIVERY_URL="", FLOW_WEBHOOK_SECRET="", AMAP_KEY="", SOCIAL_SEARCH_URL="",
                    SOCIAL_SEARCH_TOKEN="", COMPANY_SEARCH_URL="", COMPANY_SEARCH_TOKEN="",
+                   WECOM_KF_ENABLED="0", WECOM_CORP_ID="", WECOM_CONTACT_SECRET="", FLOW_BACKUP_DIR="",
                    PYTHON_DOTENV_DISABLED="1")
-        service = subprocess.Popen([str(APP / ".venv/Scripts/python.exe"), "-X", "utf8", "app.py"],
+        python = APP / "runtime/python.exe"
+        if not python.is_file():
+            python = APP / ".venv/Scripts/python.exe"
+        service = subprocess.Popen([str(python), "-B", "-X", "utf8", "launch.py", "--no-open"],
                                    cwd=APP, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -238,7 +269,7 @@ def main():
                 finally:
                     browser.close()
         finally:
-            service.terminate()
+            (Path(tmp) / "shutdown.request").touch()
             try:
                 service.wait(timeout=10)
             except subprocess.TimeoutExpired:

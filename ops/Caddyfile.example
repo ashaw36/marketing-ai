@@ -1,0 +1,36 @@
+# Set JW_PUBLIC_HOST to a DNS name, and add that name to FLOW_HOSTS.
+# Expose visitor and verified callback routes only. The console stays local.
+{$JW_PUBLIC_HOST} {
+    @visitor {
+        method GET HEAD
+        path /chat /static/chat.js /static/mark.svg /static/app.css
+    }
+    @chat {
+        method GET POST
+        path /api/chat
+    }
+    @kf {
+        method GET POST
+        path /api/wecom/callback
+    }
+    handle @visitor {
+        reverse_proxy 127.0.0.1:8765
+    }
+    handle @chat {
+        request_body {
+            max_size 32KB
+        }
+        reverse_proxy 127.0.0.1:8765 {
+            header_up X-JW-Visitor-IP {remote_host}
+        }
+    }
+    handle @kf {
+        request_body {
+            max_size 64KB
+        }
+        reverse_proxy 127.0.0.1:8765
+    }
+    handle {
+        respond 404
+    }
+}

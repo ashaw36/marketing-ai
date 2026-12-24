@@ -41,6 +41,7 @@ class MaintenanceTests(unittest.TestCase):
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA wal_autocheckpoint=0")
         self.db.executescript(_schema())
+        self.db.execute('PRAGMA user_version=1')  # Legacy snapshot, before extension tables.
         with self.db:
             self.db.execute("INSERT INTO users VALUES(1,'管理员','sample-password-hash','admin',1)")
             self.db.execute("INSERT INTO sessions VALUES('test-session',1,2000000000)")

@@ -70,7 +70,10 @@ class DeliveryTest(unittest.TestCase):
         lead = self.post("/leads/batch", {"rows":[{"name":"测试", "phone":phone,
                                                   "channel_id":"chat-"+phone}], "owner":owner})["ids"][0]
         if authorized:
-            self.change(lead, permission="已授权", proof="模拟回访申请")
+            r = self.client.put(f"/api/leads/{lead}/identity", headers={"X-Flow":"1"},
+                json=dict(version=1, channel="短信", target=phone, permission="已授权",
+                          proof="模拟回访申请", scope="预约回访", expires=store.now()+86400))
+            self.assertEqual(r.status_code, 200, r.text)
         return lead
 
     def detail(self, lead):

@@ -40,7 +40,8 @@ class WorkflowTests(unittest.TestCase):
             cls.addClassCleanup(sys.path.remove, directory)
         # Reload only the app modules. A test suite that imported them earlier
         # retains its own module references and configuration after the suite.
-        names = ("app", "crm", "security", "studio", "delivery", "store", "local_model")
+        names = ("app", "crm", "security", "studio", "delivery", "store", "local_model",
+                 "inbox", "wecom", "contacts", "operations", "amap", "generations", "crm_plus", "sales_assist")
         previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
 
         def restore_modules():
@@ -173,13 +174,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.get(path)["lead"]["permission"], "待确认")
         self.post("/jobs", job, 400)
         self.put(path, {"version": 1, "permission": "已授权"}, 400)
-        self.put(path, {"version": 1, "permission": "已授权", "proof": "测试回访登记"})
+        self.put(path, {"version": 1, "permission": "已授权", "proof": "测试回访登记"}, 400)
+        grant = {"permission": "已授权", "channel": "短信", "target": "13000000000",
+                 "scope": "预约回访", "expires": int(time.time())+86400}
+        self.put(path + "/identity", {**grant, "version": 1, "proof": "测试回访登记"})
         first = self.post("/jobs", job)["ids"]
         self.post("/jobs/review", {"action": "manual", "ids": first}, 403)
         self.put(path, {"version": 2, "phone": "13000000001"})
         self.assertEqual(self.get(path)["lead"]["permission"], "待确认")
         self.assertEqual(self.get("/jobs")[0]["status"], "cancelled")
-        self.put(path, {"version": 3, "permission": "已授权", "proof": "新号码授权登记"})
+        grant["target"] = "13000000001"
+        self.put(path + "/identity", {**grant, "version": 3, "proof": "新号码授权登记"})
         self.post("/jobs", job)
         self.post(path + "/events", {"kind": "短信回复", "body": "退订"})
         lead = self.get(path)["lead"]
@@ -187,9 +192,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(j["status"] == "cancelled" for j in self.get("/jobs")))
         self.post("/jobs", job, 400)
         self.put(path, {"version": lead["version"], "permission": "已授权", "proof": "例子"}, 403)
+        self.put(path + "/identity", {**grant, "version": lead["version"], "proof": "例子"}, 403)
         self.switch(self.admin)
         self.put(path, {"version": lead["version"], "permission": "已授权", "proof": lead["proof"]}, 400)
-        self.put(path, {"version": lead["version"], "permission": "已授权", "proof": "另行登记同意回访"})
+        self.put(path + "/identity", {**grant, "version": lead["version"], "proof": lead["proof"]}, 400)
+        self.put(path + "/identity", {**grant, "version": lead["version"], "proof": "另行登记同意回访"})
         self.assertEqual(self.get(path)["lead"]["permission"], "已授权")
 
     def test_editorial_material_scope(self):

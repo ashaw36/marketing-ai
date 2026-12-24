@@ -351,7 +351,16 @@ def _qa(kind, prompt, sources):
             f"[{i}] {item['title']}\n{item['snippet']}" for i, item in enumerate(sources, 1))
     # Quote only the most relevant sentence to avoid copying an unrelated
     # paragraph or confidential footnotes into a suggested customer reply.
-    query = _terms(prompt)
+    # Keep previous customer turns as context, but prioritize the current
+    # question. A new price query must not be answered with an earlier ETA.
+    question = prompt.rsplit("\n本次问题\n", 1)[-1]
+    query = _terms(question)
+    concepts = {token for token in query if token.startswith("#")}
+    if concepts:
+        relevant = [s for s in sources if concepts.issubset(_terms(s["snippet"]))]
+        if not relevant:
+            return "您好，这个问题需要进一步核实。方便补充具体产品或服务项目吗？"
+        sources = relevant
     sentences = [s.strip() for s in re.split(r"(?<=[。；！!?])|\n+", sources[0]["snippet"]) if s.strip()]
     def relevance(sentence):
         shared = _terms(sentence) & query

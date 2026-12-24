@@ -144,7 +144,13 @@ def search(source: str, region: str, keyword: str, page: int = 1) -> list[dict]:
         if str(payload.get("status")) != "1":
             code = str(payload.get("infocode", ""))
             suffix = f"（代码 {code}）" if re.fullmatch("[0-9]{5}", code) else ""
-            raise RuntimeError(f"高德地图查询失败{suffix}，请检查服务密钥、授权及额度")
+            tip = {
+                "10001": "请检查高德 Web 服务密钥", "10002": "当前密钥未开通该服务",
+                "10003": "今日调用额度已用完", "10004": "请求过于频繁，请稍后再试",
+                "10005": "请检查服务器的 IP 授权", "10009": "请使用 Web 服务类型的密钥",
+                "10021": "请求过于频繁，请稍后再试", "10044": "当前接口调用额度已用完",
+            }.get(code, "请检查服务密钥、授权及额度")
+            raise RuntimeError(f"高德地图查询失败{suffix}，{tip}")
         items = payload.get("pois")
     else:
         prefix = source.upper() + "_SEARCH"
