@@ -34,6 +34,9 @@ async def lifespan(app):
     targets = [generations.worker, operations.worker]
     if os.getenv('FLOW_WORKER','1')!='0':
         targets.extend([run_queue, wecom.worker])
+    for module in release.modules():
+        if hasattr(module,'worker') and (module.__name__=='projects' or os.getenv('FLOW_WORKER','1')!='0'):
+            targets.append(module.worker)
     threads = [threading.Thread(target=f,args=(stop,),daemon=True,name=f.__module__+'.'+f.__name__) for f in targets]
     for t in threads:t.start()
     try:yield
@@ -53,17 +56,17 @@ def error(msg,code=400):return JSONResponse({'detail':msg},status_code=code)
 async def guard(request:Request,call_next):
     path=request.url.path
     if request.method not in ('GET','HEAD','OPTIONS'):
-        if path not in ('/api/webhook','/api/wecom/callback'):
+        if path not in ('/api/webhook','/api/wecom/callback','/api/nurture/twilio'):
             if request.headers.get('X-Flow')!='1':return error('缺少请求标识',403)
             origin=request.headers.get('origin')
             if origin and urlparse(origin).netloc!=request.headers.get('host'):return error('来源校验失败',403)
         size=request.headers.get('content-length','')
         if not size and request.method=='DELETE' and not request.headers.get('transfer-encoding'):size='0'
         if not size.isdigit():return error('需要内容长度',411)
-        if path in ('/api/wecom/callback','/api/webhook') and int(size)>65536:return error('回调过大',413)
-        limit={'/api/video':102,'/api/extract':9,'/api/import':6,'/api/leads/batch':10,'/api/search':3}.get(path,1)
+        if path in ('/api/wecom/callback','/api/webhook','/api/nurture/twilio') and int(size)>65536:return error('回调过大',413)
+        limit={'/api/projects/assets':42,'/api/nurture/transcribe':26,'/api/avatars/import':102,'/api/video':102,'/api/extract':9,'/api/import':6,'/api/leads/batch':10,'/api/search':3}.get(path,1)
         if int(size)>limit*1024**2:return error('上传内容过大，请拆分文件',413)
-        if path in ('/api/video','/api/import','/api/extract'):
+        if path in ('/api/video','/api/import','/api/extract','/api/projects/assets','/api/nurture/transcribe','/api/avatars/import'):
             try:security.current(request)
             except HTTPException:return error('请先登录',401)
     r=await call_next(request)
@@ -87,6 +90,8 @@ async def database_error(request,exc):
 
 for r in (security.router,crm.router,studio.router,delivery.router,inbox.router,
           wecom.router,contacts.router,amap.router,generations.router,operations.router):app.include_router(r)
+for module in release.modules():
+    app.include_router(module.router)
 @app.get('/api/overview')
 def overview(u=Depends(security.current)):
     clause,args=crm.visible(u)

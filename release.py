@@ -1,0 +1,24 @@
+"""Cumulative, explicit schema for local releases. Safe to import during offline restores."""
+LEVEL = 3
+VERSION = f'0.{LEVEL}.0'
+MODULES = {
+    3: ('prospect',),
+    4: ('projects','publishing'),
+    5: ('nurture',),
+    6: ('documents','services','avatars','geo'),
+}
+TABLES = {
+    3: 'prospect_plans prospect_candidates prospect_plays prospect_queries',
+    4: 'project_assets video_projects project_exports publish_bindings publish_results',
+    5: 'nurture_plans nurture_targets nurture_costs nurture_calls nurture_routes',
+    6: 'doc_policies doc_history org_units doc_gaps service_cases service_events avatar_profiles avatar_runs geo_brands geo_questions geo_observations geo_posts',
+}
+
+
+def modules():
+    from importlib import import_module
+    return [import_module(name) for v in range(3, LEVEL+1) for name in MODULES[v]]
+
+
+def tables(version):
+    return {table for v in range(3, version+1) for table in TABLES[v].split()}

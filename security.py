@@ -47,7 +47,7 @@ def session(request:Request):
         if not setup:
             try:u=current(request)
             except HTTPException:return result
-            result.update(user=u,users=allrows(c,'SELECT id,name,active,role FROM users ORDER BY id'),
+            result.update(release=release.LEVEL,user=u,users=allrows(c,'SELECT id,name,active,role FROM users ORDER BY id'),
                 agent=setting(c,'agent'),goal=setting(c,'goal'),model=os.getenv('AI_MODEL') or '本地检索与规则',
                 accounts=allrows(c,'SELECT * FROM accounts ORDER BY id'),
                 channels=CHANNELS,stages=STAGES,

@@ -42,6 +42,7 @@ class WorkflowTests(unittest.TestCase):
         # retains its own module references and configuration after the suite.
         names = ("app", "crm", "security", "studio", "delivery", "store", "local_model",
                  "inbox", "wecom", "contacts", "operations", "amap", "generations", "crm_plus", "sales_assist")
+        names += tuple('prospect projects publishing nurture nurture_twilio avatars geo services documents'.split())
         previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
 
         def restore_modules():

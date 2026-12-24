@@ -1,0 +1,15 @@
+.prospect {overflow-wrap:anywhere}
+.prospect summary {cursor:pointer;color:var(--primary);font-weight:550;padding:4px 0}
+.prospect details[open]>summary {margin-bottom:10px}
+.prospect .row>select,.prospect .row>input[type=search] {max-width:100%;width:auto;min-width:0}
+.prospect #prospect-switch {flex:1;min-width:min(240px,100%)}
+.prospect input[type=file] {max-width:100%;font-size:13px}
+.prospect .tag {white-space:normal;max-width:100%;overflow-wrap:anywhere}
+.prospect .inset h2 {margin-top:4px}
+.prospect .grid2 .grid2 {gap:10px}
+.prospect .job details .inset {margin-top:7px}
+.prospect .job input[type=checkbox] {margin-top:4px}
+.prospect[aria-busy] {cursor:progress}
+.prospect[aria-busy] button {pointer-events:none}
+@media(max-width:1120px){.prospect>.grid2 {grid-template-columns:minmax(0,1fr)}}
+@media(max-width:690px){.prospect .grid2 .grid2 {grid-template-columns:repeat(2,minmax(0,1fr))}.prospect .row>input[type=search]{width:100%}}

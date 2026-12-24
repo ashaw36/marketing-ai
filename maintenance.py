@@ -25,13 +25,15 @@ from pathlib import Path
 DATABASE = "flow.sqlite3"
 MANIFEST = "manifest.json"
 FORMAT = "jianwei-snapshot-v1"
-SCHEMA_VERSION = 2
+import release
+SCHEMA_VERSION = release.LEVEL
 TABLES = frozenset("users sessions settings leads events tasks docs drafts videos accounts jobs receipts audit inbox messages".split())
 EXTRA_TABLES = frozenset("""crm_profiles crm_identities crm_pool sales_agents sales_sources sales_clients
                            chat_topics kf_accounts kf_threads kf_messages kf_seen verified_contacts
                            map_history generations""".split())
 MAX_ITEMS, MAX_MANIFEST, CHUNK = 100_002, 32 * 1024**2, 1024**2
 VIDEO_NAME = re.compile(r"videos/[1-9][0-9]{0,18}\.mp4\Z")
+ASSET_NAME = re.compile(r"assets/[a-f0-9]{32}\.(?:jpg|png|webp|mp4|mov|mkv|webm|m4v|avi|mp3|wav|m4a|aac|ogg)\Z")
 UNCLOSED = ("pending", "queued", "manual", "sending", "accepted")
 
 
@@ -56,23 +58,29 @@ def _connect(path: Path, *, create=False, readonly=False):
     return closing(db)
 
 
-def _inspect(database: Path) -> set[str]:
+def _inspect(database: Path) -> dict[str, int | None]:
     with _connect(database, readonly=True) as db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        _require(version in (1,SCHEMA_VERSION),
+        _require(1 <= version <= SCHEMA_VERSION,
                  "数据库版本不匹配，请使用相同版本的软件和备份工具。")
         schema = db.execute("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").fetchall()
-        expected = TABLES if version==1 else TABLES | EXTRA_TABLES
+        expected = TABLES if version==1 else TABLES | EXTRA_TABLES | release.tables(version)
         _require({name for kind, name in schema if kind == "table"} == expected
                  and all(kind in {"table", "index"} for kind, _ in schema),
                  "数据表结构不匹配，请确认备份来自见微工作台。")
         _require(db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",), "SQLite 完整性校验未通过。")
         _require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "数据库关联关系损坏。")
-        videos = set()
+        videos = {}
         for (number,) in db.execute("SELECT id FROM videos WHERE status='done'"):
             _require(isinstance(number, int) and number > 0 and len(videos) < MAX_ITEMS - 2,
                      "成片编号异常或成片数量超过 10 万。")
-            videos.add(f"videos/{number}.mp4")
+            videos[f"videos/{number}.mp4"] = None
+        if version >= 4:
+            for filename, size in db.execute("SELECT filename,bytes FROM project_assets"):
+                name = f"assets/{filename}"
+                _require(ASSET_NAME.fullmatch(name) and type(size) is int and size > 0
+                         and name not in videos and len(videos)<MAX_ITEMS-2, "工程素材记录不正确。")
+                videos[name] = size
         return videos
 
 
@@ -137,7 +145,7 @@ def backup(data: str | Path, out: str | Path) -> Path:
     src, folder = Path(data).resolve(), Path(out).resolve()
     _require(not folder.is_relative_to(src), "请把备份存放在工作台数据目录之外。")
     _require((src / DATABASE).is_file(), "数据目录中没有 flow.sqlite3，请明确指定使用中的数据目录。")
-    _require(not _linked(src / "videos"), "不支持链接或目录联接形式的成片目录。")
+    _require(not _linked(src / "videos") and not _linked(src / "assets"), "不支持链接或目录联接形式的成片目录。")
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = datetime.now(timezone.utc)
     final = folder / f"jianwei-{stamp:%Y%m%dT%H%M%SZ}-{secrets.token_hex(5)}.zip"
@@ -183,7 +191,7 @@ def _validate_names(archive):
         name = entry.filename
         # A fixed ASCII allowlist also rejects alternate separators, drive letters,
         # absolute paths, NUL-truncated aliases and special files on Windows.
-        _require(name == entry.orig_filename and (name in (MANIFEST, DATABASE) or VIDEO_NAME.fullmatch(name)),
+        _require(name == entry.orig_filename and (name in (MANIFEST, DATABASE) or VIDEO_NAME.fullmatch(name) or ASSET_NAME.fullmatch(name)),
                  "归档含非预期文件名或路径。")
         _require(name not in names, "归档含重复文件。")
         names.add(name)
@@ -215,6 +223,8 @@ def _read_archive(source: Path, workspace: Path, *, include_video: bool):
         _require(shutil.disk_usage(workspace).free >= required, "工作目录可用空间不足。")
         if include_video:
             (workspace / "videos").mkdir(mode=0o700)
+            if any(key.startswith('assets/') for key in entries):
+                (workspace / "assets").mkdir(mode=0o700)
         for name, expected in entries.items():
             with archive.open(name) as reader:
                 if include_video or name == DATABASE:
@@ -225,8 +235,10 @@ def _read_archive(source: Path, workspace: Path, *, include_video: bool):
                     actual = _transfer(reader)
             _require(expected == actual, f"文件校验未通过，请检查 {name}")
     videos = _inspect(workspace / DATABASE)
-    _require(videos == set(entries) - {DATABASE}, "成片文件与数据库中的已完成记录不匹配。")
-    return {"videos": len(videos), "created_utc": manifest.get("created_utc"), "bytes": sum(
+    _require(set(videos) == set(entries) - {DATABASE}, "成片文件与数据库中的已完成记录不匹配。")
+    assets = {k:n for k,n in videos.items() if n is not None}
+    _require(all(entries[k]["size"]==n for k,n in assets.items()), "素材大小与数据库不一致。")
+    return {"videos": len(videos)-len(assets), "assets":len(assets), "created_utc": manifest.get("created_utc"), "bytes": sum(
         item["size"] for item in entries.values())}
 
 
@@ -241,7 +253,14 @@ def _freeze(database: Path) -> tuple[int, int]:
         db.execute("DELETE FROM sessions")
         db.execute("UPDATE inbox SET visitor=hex(randomblob(32)), takeover=1")
         db.execute("DELETE FROM settings WHERE key='chat_enabled'")
-        if db.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION:
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if version >= 3:
+            db.execute('UPDATE prospect_plans SET interval_min=0, running=0')
+        if version >= 5:
+            db.execute("UPDATE nurture_plans SET status='paused' WHERE status='active'")
+        if version >= 6:
+            db.execute("UPDATE avatar_runs SET state='review' WHERE state IN ('submitting','queued','rendering','fetching')")
+        if version >= 2:
             db.execute("UPDATE generations SET status='failed',error='从备份恢复，请核对后重试' WHERE status IN ('waiting','running')")
             db.execute("UPDATE kf_messages SET status='uncertain',detail='恢复后待核实' WHERE status='sending'")
             db.execute("UPDATE kf_accounts SET handled=requested")
@@ -278,11 +297,16 @@ def restore(archive: str | Path, to: str | Path) -> dict:
         if dest.exists():
             # Keep existing directory permissions. Publish the DB last so an
             # interrupted run cannot start the app with a partial set of videos.
-            (ready / "videos").rename(dest / "videos")
+            published = []
             try:
+                for folder in ('videos','assets'):
+                    if (ready / folder).is_dir():
+                        (ready / folder).rename(dest / folder)
+                        published.append(folder)
                 _publish_file(ready / DATABASE, dest / DATABASE)
             except BaseException:
-                (dest / "videos").rename(ready / "videos")
+                for folder in reversed(published):
+                    (dest / folder).rename(ready / folder)
                 raise
         else:
             ready.rename(dest)
@@ -306,10 +330,10 @@ def main(argv=None):
             print("备份及校验成功", backup(args.data, args.out))
         elif args.command == "verify":
             report = verify(args.archive)
-            print(f"校验通过，含 {report['videos']} 个成片，共 {report['bytes']} 字节。")
+            print(f"校验通过，含 {report['videos']} 个成片、{report['assets']} 个素材，共 {report['bytes']} 字节。")
         else:
             report = restore(args.archive, args.to)
-            print(f"已恢复 {report['videos']} 个成片，旧会话已失效，"
+            print(f"已恢复 {report['videos']} 个成片、{report['assets']} 个素材，旧会话已失效，"
                   f"{report['frozen_jobs']} 个渠道任务待人工核对，"
                   f"{report['interrupted_videos']} 个未完视频需重新提交。")
             print("请停机切换 FLOW_DATA，先以 FLOW_WORKER=0 启动并核对业务。")

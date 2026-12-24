@@ -99,6 +99,6 @@ def status(u=Depends(current)):
         alerts.append('请检查服务器备份路径。')
     if enabled and last and last<now()-90000:
         alerts.append('上次成功备份已超过 25 小时。')
-    return dict(version='0.2.0',generation=gen,unconfirmed=sent,overdue=overdue,alerts=alerts,
+    return dict(version=store.release.VERSION,generation=gen,unconfirmed=sent,overdue=overdue,alerts=alerts,
                 model=os.getenv('AI_MODEL') or '本地规则',enabled=enabled,backup=last,
                 busy=_backup_lock.locked(),free=free,worker=os.getenv('FLOW_WORKER','1')!='0')

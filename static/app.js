@@ -1,5 +1,6 @@
 import {mountAcquire} from './acquire.js'
 import {mountVideo} from './video.js'
+import {addFeatures,renderFeature} from './features.js'
 import {queue} from './queue.js'
 import {wecom} from './wecom.js'
 import {inbox} from './inbox.js'
@@ -18,7 +19,8 @@ const nav=[
  ['企业服务',['knowledge','企业知识库','book-open-text','维护团队资料，通过引用核对回答'],['hr','招聘助手','user-round-search','整理岗位需求、简历证据与面试提纲'],['legal','合同助手','scale','定位合同风险，准备协商和复核材料']],
  ['管理',['ops','运行与备份','activity','检查队列、运行告警与数据备份'],['contacts','企微客户联系','contact-round','同步已授权企业成员的外部联系人'],['settings','空间设置','settings-2','管理成员、销售助手和外部服务']]
 ]
-const pages=Object.fromEntries(nav.flatMap(([group,...items])=>items.map(([id,name,icon,desc])=>[id,{id,name,icon,desc,group}])))
+addFeatures(nav)
+const pages=Object.fromEntries(nav.flatMap(([group,...items])=>items.map(([id,name,icon,desc,since])=>[id,{id,name,icon,desc,since,group}])))
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const icon=n=>'<i aria-hidden="true" data-lucide="'+n+'"></i>'
 const icons=()=>window.lucide.createIcons()
@@ -75,6 +77,7 @@ function auth(){
  }
 }
 function navItem(id){
+ if((pages[id]?.since||0)>(state.release||2))return ''
  if(['contacts','ops'].includes(id)&&state.user.role!=='admin')return ''
  const item=pages[id]
  return '<button class="nav-item" data-jump="'+id+'">'+icon(item.icon)+item.name+'</button>'
@@ -108,13 +111,13 @@ function view(page,params={}){
  $('#page').replaceChildren(root)
  root.innerHTML='<div class="initial">加载中…</div>'
  window.scrollTo(0,0)
- const handler={home,create:writing,queue,library,publish:distribution,campaign:distribution,settings,inbox,wecom,ops:async(root,ctx)=>(await import('./ops.js')).ops(root,ctx),contacts:async(root,ctx)=>(await import('./contacts.js')).contacts(root,ctx),video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks}[page]
+ const handler={home,create:writing,queue,library,publish:distribution,campaign:distribution,settings,inbox,wecom,ops:async(root,ctx)=>(await import('./ops.js')).ops(root,ctx),contacts:async(root,ctx)=>(await import('./contacts.js')).contacts(root,ctx),video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks}[page]||renderFeature
  const options={...state,mode:page,params,api,go,toast,title:params.title,script:params.script,refresh,icon,esc,icons,fmt,jump,field}
  const showErr=e=>{if(root.isConnected){root.innerHTML='<div class="card empty-flow">'+esc(e.message)+jump(page,'重新加载','refresh-cw')+'</div>';icons()}}
  try{
   let result=handler(root,options)
   if(result instanceof Function)dispose=result
-  if(result?.then)result.then(icons).catch(showErr)
+  if(result?.then)result.then(cleanup=>{if(typeof cleanup==='function'){if(root.isConnected)dispose=cleanup;else cleanup()}icons()}).catch(showErr)
   if(page==='home'){
    const timer=setInterval(()=>{if(root.isConnected&&!document.hidden)home(root).then(icons).catch(()=>{})},60000)
    dispose=()=>clearInterval(timer)

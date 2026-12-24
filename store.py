@@ -1,6 +1,7 @@
 """Single-company SQLite store. Each request owns a short transaction."""
 import os
 import sqlite3
+import release
 import time
 import json
 import hashlib
@@ -136,15 +137,17 @@ def initialize():
     with db() as c:
         c.commit()
         c.execute('PRAGMA journal_mode=WAL')
-        if c.execute('PRAGMA user_version').fetchone()[0] not in (0,1,2):
+        if c.execute('PRAGMA user_version').fetchone()[0] not in range(release.LEVEL+1):
             raise RuntimeError('当前数据由更新的版本创建，禁止降级打开。')
         # Apply schema and all data transitions atomically, including on first run.
         c.executescript("BEGIN IMMEDIATE;\n"+SCHEMA)
         import crm_plus, sales_assist, wecom, contacts, amap, generations
         for module in (crm_plus,sales_assist,wecom,contacts,amap,generations):
             module.migrate(c)
-        c.execute('PRAGMA user_version=2')
-        c.execute("UPDATE videos SET status='failed',error='合成时服务中断，请重新提交素材' WHERE status IN ('running','waiting')")
+        for module in release.modules():
+            module.migrate(c)
+        c.execute(f'PRAGMA user_version={release.LEVEL}')
+        c.execute("UPDATE videos SET status='failed',error='合成时服务中断，请从工程重新导出或重新提交素材' WHERE status IN ('running','waiting')")
         c.execute("UPDATE jobs SET status='uncertain',result='服务中断，请核对渠道回执' WHERE status='sending'")
         for k,v in [('agent','耐心、准确的企业销售顾问'),('goal','了解需求和时间安排，把高意向客户移交给销售。')]:
             c.execute('INSERT OR IGNORE INTO settings VALUES(?,?)',(k,v))

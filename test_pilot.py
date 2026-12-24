@@ -158,5 +158,5 @@ class Pilot(unittest.TestCase):
             with store.db() as c:
                 self.assertEqual(store.one(c,'SELECT status FROM jobs')['status'],'uncertain')
                 self.assertEqual(store.one(c,'SELECT name FROM leads')['name'],'示例')
-                self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
+                self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],store.release.LEVEL)
         maintenance.backup(old,self.temp/'safe')
