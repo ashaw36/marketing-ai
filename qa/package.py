@@ -2,10 +2,12 @@
 from pathlib import Path
 import zipfile,sys,hashlib,os,subprocess,requests,time,tempfile
 root=Path(__file__).resolve().parent.parent
-files=[p for p in root.glob('*') if (p.suffix in ['.py','.md','.cmd'] or p.name in ('requirements.txt','.env.example','.gitignore','.dockerignore')) and p.name not in ('Download-Jianwei.cmd','Download-v060.cmd','Download-v064.cmd','README.md')]
-files.extend([root/'qa/presenter_flows.py',root/'qa/knowledge_flows.py',root/'qa/market_flows.py',root/'qa/browser_flows.py',root/'qa/live.py',root/'qa/package.py'])
+files=[p for p in root.glob('*') if (p.suffix in ['.py','.md','.cmd'] or p.name in ('requirements.txt','.env.example','.gitignore','.dockerignore')) and p.name not in ('Download-Jianwei.cmd','Download-v060.cmd','Download-v064.cmd')]
+files.extend([root/'qa/check_docs.py',root/'qa/presenter_flows.py',root/'qa/knowledge_flows.py',root/'qa/market_flows.py',root/'qa/browser_flows.py',root/'qa/live.py',root/'qa/package.py'])
 for folder in ('runtime','llama','models','static','示例','docs','ops','gpu'):
- files.extend([p for p in (root/folder).rglob('*') if p.is_file() and (folder!='gpu' or p.parent==root/'gpu' and p.name in ('Dockerfile','server.py','worker.py','musetalk_runner.py','test_musetalk_runner.py','install_models.py','requirements-inference.txt')) and 'bin' not in p.relative_to(root).parts and '__pycache__' not in p.parts and p.suffix not in ['.pyc','.part'] and (folder!='llama' or p.suffix!='.exe' or p.name=='llama-server.exe') and (folder!='ops' or p.name in ('Startup.ps1','Caddyfile.example','Read-Image.ps1')) and (folder!='docs' or p.name in ('数字人快速上手.md','口播包装.md','口播私有存储.md','GPU推理.md','自建口型服务.md','智能销售.md','客户管理.md','微信客服.md','试点部署.md','商机与话术.md','视频工程.md','客户运营.md','发布账号.md','数字人口播.md','品牌追踪.md','招聘与法务.md','资料管理.md','v0.6.0一次性验收.md','开源组件.md'))])
+ files.extend([p for p in (root/folder).rglob('*') if p.is_file() and (folder!='gpu' or p.parent==root/'gpu' and p.name in ('Dockerfile','server.py','worker.py','musetalk_runner.py','test_musetalk_runner.py','install_models.py','requirements-inference.txt')) and 'bin' not in p.relative_to(root).parts and '__pycache__' not in p.parts and p.suffix not in ['.pyc','.part'] and (folder!='llama' or p.suffix!='.exe' or p.name=='llama-server.exe') and (folder!='ops' or p.name in ('Startup.ps1','Caddyfile.example','Read-Image.ps1')) and (folder!='docs' or p.name in ('数字人快速上手.md','口播包装.md','口播私有存储.md','GPU推理.md','自建口型服务.md','智能销售.md','客户管理.md','微信客服.md','试点部署.md','商机与话术.md','视频工程.md','客户运营.md','发布账号.md','数字人口播.md','品牌追踪.md','招聘与法务.md','资料管理.md','v0.6.4一次性验收.md','开发进度.md','版本记录.md','开源组件.md'))])
+from check_docs import check_docs
+check_docs(root,files)
 dest=root/'见微营销工作台-v0.6.4-Windows-x64.zip'
 with zipfile.ZipFile(dest,'w',allowZip64=True) as z:
  for f in files:
@@ -37,7 +39,7 @@ with zipfile.ZipFile(dest) as z, tempfile.TemporaryDirectory() as d:
   assert requests.get(u+'/health').json()['version']=='0.6.4'
   assert requests.get(u+'/api/documents').status_code==401
   assert (base/'ops/Read-Image.ps1').exists() and (base/'models/asr/model.int8.onnx').stat().st_size==238429929
-  assert (base/'docs/v0.6.0一次性验收.md').exists()
+  assert (base/'docs/v0.6.4一次性验收.md').exists() and (base/'docs/开发进度.md').exists()
   assert (base/'docs/数字人快速上手.md').exists() and (base/'配置数字人.cmd').exists()
   assert requests.get(u+'/api/presenter').status_code==401
   subprocess.run([py,'-B','-X','utf8','-c','import cv2,alibabacloud_oss_v2 as oss, presenter; assert cv2.__version__.startswith("4.13")'],env=env,check=True,cwd=base)
