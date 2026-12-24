@@ -24,6 +24,17 @@
             header_up X-JW-Visitor-IP {remote_host}
         }
     }
+    # Optional Twilio callback. Uncomment only after enabling signed callbacks.
+    # @voice {
+    #     method POST
+    #     path /api/nurture/twilio
+    # }
+    # handle @voice {
+    #     request_body {
+    #         max_size 64KB
+    #     }
+    #     reverse_proxy 127.0.0.1:8765
+    # }
     handle @kf {
         request_body {
             max_size 64KB

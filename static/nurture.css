@@ -1,0 +1,21 @@
+.nurture{overflow-wrap:anywhere}
+.nurture details>summary{cursor:pointer;color:var(--primary);font-weight:550}
+.nurture details[open]>summary{margin-bottom:12px}
+.nurture .n-entry{padding:12px 0;border-bottom:1px solid var(--line)}
+.nurture .n-entry:last-child{border-bottom:0}
+.nurture .n-entry .inset{margin:10px 0}
+.nurture [data-plans]{max-height:380px;overflow:auto}
+.nurture input[type=file],.nurture input[type=datetime-local],.nurture input[type=date]{min-width:0;max-width:100%}
+.nurture .n-range{display:grid;gap:12px;align-items:end;grid-template-columns:repeat(4,minmax(0,1fr)) auto}
+.nurture .n-scroll{overflow:auto;max-height:390px}
+.nurture table{width:100%;border-spacing:0;font-size:13px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.nurture td,.nurture th{padding:10px 12px;border-bottom:1px solid #eef2f0}
+.nurture th{position:sticky;top:0;background:#f5f8f7;font-weight:550;color:#566c65}
+.nurture td:first-child,.nurture th:first-child{text-align:left}
+.nurture .s-link{white-space:normal;text-align:left;overflow-wrap:anywhere;max-width:100%}
+.nurture table .s-link{max-width:200px}
+.nurture .kpi{text-align:left}
+.nurture .big-number{font-size:clamp(20px,2vw,32px)}
+.nurture .n-view,.nurture section,.nurture .grid2>*{min-width:0}
+@media(max-width:1110px){.nurture .n-range{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.nurture .tabs-flow button{padding:6px 8px}.nurture .n-range{grid-template-columns:minmax(0,1fr)}.nurture .n-entry{padding:8px 0}.nurture .n-view .quiet{white-space:normal}.nurture .field input,.nurture .field select{min-width:0}}

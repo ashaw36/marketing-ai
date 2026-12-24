@@ -1,5 +1,5 @@
 """Cumulative, explicit schema for local releases. Safe to import during offline restores."""
-LEVEL = 4
+LEVEL = 5
 VERSION = f'0.{LEVEL}.0'
 MODULES = {
     3: ('prospect',),
