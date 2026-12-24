@@ -53,8 +53,14 @@ def _local_path(value: str, *, input_file: bool = True) -> Path:
     return path
 
 
-def _font(size: int) -> ImageFont.FreeTypeFont:
+FACES = {"default": "msyhbd.ttc", "song": "simsun.ttc", "hei": "simhei.ttf", "kai": "simkai.ttf"}
+
+
+def _font(size: int, face: str = "default") -> ImageFont.FreeTypeFont:
+    if face not in FACES:
+        raise ValueError("请选择可用的字幕字体。")
     names = [
+        str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / FACES[face]) if face != "default" else None,
         os.getenv("MARKETINGAI_FONT"),
         str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "msyhbd.ttc"),
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -125,7 +131,8 @@ def _captions(script: str, font: ImageFont.FreeTypeFont, frames: int) -> list[tu
     return schedule
 
 
-def _artwork(folder: Path, title: str, script: str, style: str, frames: int) -> list[tuple[int, int, str]]:
+def _artwork(folder: Path, title: str, script: str, style: str, frames: int, face: str = "default",
+             timeline=None) -> list[tuple[int, int, str]]:
     base = Image.new("RGBA", (WIDTH, HEIGHT), (8, 13, 23, 0))
     alpha = Image.new("L", (1, HEIGHT))
     alpha.putdata([
@@ -136,7 +143,7 @@ def _artwork(folder: Path, title: str, script: str, style: str, frames: int) -> 
     draw = ImageDraw.Draw(base)
     if title:
         for size in (57, 51, 45, 39, 34):
-            heading = _font(size)
+            heading = _font(size, face)
             lines = _lines(title, heading, 604)
             if len(lines) <= 3:
                 break
@@ -158,9 +165,17 @@ def _artwork(folder: Path, title: str, script: str, style: str, frames: int) -> 
                       stroke_width=1, stroke_fill=(7, 15, 25, 105))
     draw.text((54, 1200), "AI 辅助制作", fill=(255, 255, 255, 190), font=_font(19), anchor="lt",
               stroke_width=1, stroke_fill=(9, 15, 22, 100))
-    caption = _font(39)
+    caption = _font(39, face)
     result = []
-    for i, (start, end, page_lines) in enumerate(_captions(script, caption, frames)):
+    pages = []
+    cursor = 0
+    for span, text in (timeline or [(frames, script)]):
+        for start, end, lines in _captions(text, caption, span):
+            pages.append((cursor+start, cursor+end, lines))
+        cursor += span
+    if cursor != frames or len(pages) > 240:
+        raise ValueError("时间轴长度不一致，或超过 240 页字幕。")
+    for i, (start, end, page_lines) in enumerate(pages):
         image = base.copy()
         if page_lines:
             pen = ImageDraw.Draw(image)
@@ -198,7 +213,7 @@ def _input(path: Path, *, music: bool = False, voice: bool = False) -> list[str]
     return [*args, "-i", str(path)]
 
 
-def _scene(path: Path, folder: Path, frames: int) -> tuple[list[str], str]:
+def _scene(path: Path, folder: Path, frames: int, offset: int = 0) -> tuple[list[str], str]:
     try:
         still = Image.open(path, formats=["PNG", "JPEG", "WEBP", "GIF", "BMP", "TIFF"])
     except UnidentifiedImageError:
@@ -220,7 +235,10 @@ def _scene(path: Path, folder: Path, frames: int) -> tuple[list[str], str]:
                     f"y='ih/2-ih/zoom/2':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1"
                 )
     # Crop before scaling to bound memory for extreme panoramic inputs.
-    return _input(path), (
+    inputs = _input(path)
+    if offset:
+        inputs[-2:-2] = ['-ss', str(offset)]
+    return inputs, (
         f"setpts=PTS-STARTPTS,fps={FPS},"
         "crop='min(iw,ih*9/16/if(gt(sar,0),sar,1))':'min(ih,iw*16/9*if(gt(sar,0),sar,1))',"
         f"scale={WIDTH}:{HEIGHT},setsar=1"
@@ -251,12 +269,21 @@ def _audio(music: Path | None, voice: Path | None, seconds: int) -> tuple[list[s
 
 def render_video(sources: list[str], output: str, title: str, script: str,
                  music: str | None = None, voice: str | None = None,
-                 seconds: int = 15, style: str = "blue") -> None:
-    """Build an MP4 with equal-length scenes. Source sound is intentionally muted."""
+                 seconds: int = 15, style: str = "blue", *, scenes=None, face: str = "default") -> None:
+    """Build a portrait MP4. Optional scene captions share the exact video cuts."""
     if not isinstance(sources, (list, tuple)) or not 1 <= len(sources) <= 24:
         raise ValueError("请选择 1 至 24 个图片或视频素材。")
     if type(seconds) is not int or not 1 <= seconds <= 180:
         raise ValueError("视频时长须为 1 至 180 秒的整数。")
+    timeline = None
+    if scenes is not None:
+        if (not isinstance(scenes, list) or len(scenes) != len(sources) or any(
+                not isinstance(s, dict) or type(s.get('seconds')) is not int or not 1 <= s['seconds'] <= 180
+                or type(s.get('offset', 0)) is not int or not 0 <= s.get('offset', 0) <= 86400
+                or not isinstance(s.get('caption', ''), str) or len(s.get('caption', '')) > 500
+                for s in scenes) or sum(s['seconds'] for s in scenes) != seconds):
+            raise ValueError("请检查各幕的时长、起点和字幕。")
+        timeline = [(s['seconds'] * FPS, s.get('caption', '')) for s in scenes]
     if style not in COLORS:
         raise ValueError("请选择支持的字幕主题。")
     if not isinstance(script, str) or not isinstance(title, str) or len(script) > 6000 or len(title) > 500:
@@ -286,14 +313,15 @@ def render_video(sources: list[str], output: str, title: str, script: str,
                 raise ValueError(failure)
 
         frames = FPS * seconds
-        captions = _artwork(folder, title.strip(), script.strip(), style, frames)
+        captions = _artwork(folder, title.strip(), script.strip(), style, frames, face, timeline)
         clips = []
+        end = 0
         # Sequential encoding limits peak memory even when several source videos are 4K.
         for idx, path in enumerate(media):
-            start = idx * frames // len(media)
-            end = (idx + 1) * frames // len(media)
+            start = end
+            end = start + timeline[idx][0] if timeline else (idx+1)*frames // len(media)
             _manifest(folder, captions, start, end)
-            inputs, normalize = _scene(path, folder, end - start)
+            inputs, normalize = _scene(path, folder, end - start, scenes[idx].get('offset',0) if scenes else 0)
             name = f"scene{idx}.mp4"
             run([
                 *inputs, "-f", "concat", "-safe", "1", "-i", "captions.txt",

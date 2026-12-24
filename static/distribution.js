@@ -100,7 +100,7 @@ export async function distribution(root,ctx) {
           <div id="dist-targets"></div>
           <details><summary style="cursor:pointer;color:var(--primary)">查看已选客户</summary><div id="dist-picked" class="scroll-flow" style="margin-top:9px"></div></details>`:''}
         <div class="line-flow"></div>
-        ${hint(config.gateway?'网关已配置。管理员审核后可按排期转交网关，或交由人工执行。':'尚未接入渠道网关。可以提交审核，由管理员转人工处理并登记结果。',!config.gateway)}
+        ${hint(config.gateway?'网关已配置。管理员审核后可按排期转交网关，或交由人工执行。':'已绑定直连服务的账号可独立排期。其余任务请由管理员转为人工处理并登记结果。',!config.gateway)}
       </section>
     </div>
     <section class="card pad stack" id="dist-queue" style="scroll-margin-top:85px">
@@ -377,7 +377,7 @@ export async function distribution(root,ctx) {
     return `<div class="stack thin"><div class="row">
        <span class="tag ${tint}">${name}</span><b class="long">${esc(j.title)}</b>
        <span class="muted">#${Number(j.id)}</span></div>
-       <div class="row hint"><span>${kindText[j.kind]} · ${esc(j.channel)} · ${esc(j.account_name)}</span>
+       <div class="row hint"><span>${kindText[j.kind]} · ${esc(j.channel)} · ${esc(j.account_name)}${j.route?' · '+esc(j.route):''}</span>
        <span>${icon('calendar-clock')} ${esc(when(j.due))}</span></div>${target}
        ${j.lead && ['pending','queued','manual'].includes(j.status) ? '<div class="hint">'+esc(j.consent_scope || '待核查授权')+' · '+
          (j.consent_state==='已授权' && j.consent_expires*1000>Date.now()?'有效至 '+esc(when(j.consent_expires)):'授权失效，禁止执行')+'</div>' : ''}
@@ -388,6 +388,7 @@ export async function distribution(root,ctx) {
   }
   function commands() {
     const rows = jobs.filter(j=>selection.has(j.id))
+    const ready=rows.every(j=>j.route===undefined?config.gateway:!!j.route)
     const selectables = pagedJobs().filter(eligible)
     const allChecked = selectables.length && selectables.every(j=>selection.has(j.id))
     const actions = rows.length ? Object.keys(rules).filter(action=>rows.every(j=>can(j,action))) : []
@@ -396,8 +397,8 @@ export async function distribution(root,ctx) {
        <span class="hint">已选 ${rows.length} 项</span>
        ${rows.length?button('clear-jobs','清空','','s-link'):''}
        ${actions.map(action=>button('act-'+action,labels[action],'',
-          action==='approve' && config.gateway?'btn sm primary':action==='cancel'?'btn sm danger':'btn sm',action==='approve' && !config.gateway)).join('')}
-       ${actions.includes('approve') && !config.gateway?'<span class="hint">网关未接入，请选择人工处理。</span>':''}
+          action==='approve' && ready?'btn sm primary':action==='cancel'?'btn sm danger':'btn sm',action==='approve' && !ready)).join('')}
+       ${actions.includes('approve') && !ready?'<span class="hint">所选任务有未接入的渠道，请检查账号或选择人工处理。</span>':''}
        ${rows.length && !actions.length?'<span class="hint">请勾选状态相同的任务。</span>':''}`
     $$('#dist-jobs [data-job]').forEach(input=>{ input.checked = selection.has(Number(input.dataset.job)) })
     icons()

@@ -80,6 +80,7 @@ function template() {
       ${audioPicker('music', '添加背景音乐')}
       <p class="vs-hint">素材原声将静音。支持 WAV、MP3、M4A 等音频，背景音乐自动循环，超出成片时长的声音将截断。</p>
       <button type="submit" class="btn primary vs-render">${icon('clapperboard')}<span>合成视频</span></button>
+      <button type="button" class="s-link" data-action="project">${icon('layers')}转到视频工程，逐幕编辑与批量导出</button>
     </section>
   </form>
   <div class="vs-right">
@@ -512,6 +513,20 @@ export function mountVideo(root, {title = '', script = '', api, toast, go, org})
     const index = Number(button.closest('[data-index]')?.dataset.index)
     const row = id ? rows.find(row => row.id === Number(id)) : selected
     if (action.startsWith('pick-')) fields.namedItem(action.slice(5)).click()
+    else if (action === 'project') {
+      const voice = mode() === 'voice' && tracks.voice?.file
+      const music = tracks.music?.file
+      if ([music,voice].some(f=>f && /\.flac$/i.test(f.name))) return fail('工程暂不支持 FLAC，请换用 WAV、MP3 或 M4A。')
+      if (!scenes.length) {
+        if (fields.script.value.trim()||fields.namedItem('title').value.trim()) return fail('请先添加素材或生成图卡，才能将草稿带入工程。')
+        return go('projects')
+      }
+      if (fields.script.value.length>500*scenes.length || fields.namedItem('title').value.length>100) {
+        return fail('工程标题最多 100 字，字幕每幕最多 500 字。请精简文案或添加分镜。')
+      }
+      go('projects',{bundle:{files:scenes.map(s=>s.file),title:fields.namedItem('title').value,
+        script:fields.script.value,seconds:Math.round(duration()),style:fields.style.value,voice,music}})
+    }
     else if (action.startsWith('drop-')) setAudio(action.slice(5), null)
     else if (action === 'posters') {
       if (!fields.script.value.trim()) {fields.script.focus();return fail('先输入口播文案，再生成图卡。')}

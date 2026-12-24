@@ -1,0 +1,4 @@
+.jw-publishing form{align-items:end;gap:15px;padding:12px 0;border-top:1px solid #edf0ed}
+.jw-publishing .field,.jw-publishing form>input{flex:1 1 155px;min-width:0}
+.jw-publishing article,.jw-publishing form{overflow-wrap:anywhere}
+.jw-publishing form select,.jw-publishing input{max-width:100%}

@@ -18,6 +18,16 @@ def prepared():
     addr=urlparse(os.getenv('DELIVERY_URL',''))
     return bool(addr.hostname and not addr.username and (addr.scheme=='https' or (addr.scheme=='http' and addr.hostname in ('127.0.0.1','localhost'))) and len(os.getenv('FLOW_WEBHOOK_SECRET',''))>=32)
 
+def route(c,a):
+    if release.LEVEL>=4 and a['channel']=='抖音':
+        import publishing
+        link=publishing.binding(c,a['id'])
+        if link:return '抖音直连' if publishing.token(link) else ''
+    if release.LEVEL>=5 and a['channel'] in ('短信','AI 外呼') and a['remote_id']=='twilio:main':
+        import nurture
+        return 'Twilio' if nurture.prepared(a['channel'],a) else ''
+    return '网关' if prepared() else ''
+
 @router.post('/accounts')
 def new_account(b:dict,u=Depends(current)):
     admin(u)
@@ -31,12 +41,18 @@ def new_account(b:dict,u=Depends(current)):
 def jobs(u=Depends(current)):
     with db() as c:
         where,params=('1',[]) if u['role']=='admin' else ('j.creator=? AND (j.lead IS NULL OR l.owner=?)',[u['id'],u['id']])
-        return allrows(c,f"""SELECT j.*,a.channel,a.name account_name, coalesce(nullif(l.company,''),nullif(l.name,''),l.channel_id) customer,
+        rows=allrows(c,f"""SELECT j.*,a.channel,a.name account_name, coalesce(nullif(l.company,''),nullif(l.name,''),l.channel_id) customer,
             ci.scope consent_scope, ci.expires consent_expires, ci.permission consent_state
             FROM jobs j JOIN accounts a ON a.id=j.account LEFT JOIN leads l ON j.lead=l.id
             LEFT JOIN crm_identities ci ON ci.lead=j.lead AND ci.channel=a.channel AND ci.target=j.sent_to
             WHERE {where}
             ORDER BY j.id DESC LIMIT 500""",*params)
+        routes={}
+        for row in rows:
+            key=row['account']
+            if key not in routes:routes[key]=route(c,get(c,'accounts',key))
+            row['route']=routes[key]
+        return rows
 
 @router.post('/jobs')
 def create_jobs(b:dict,u=Depends(current)):
@@ -78,6 +94,9 @@ def create_jobs(b:dict,u=Depends(current)):
 
 def verify_job(c,j):
     if not get(c,'users',j['creator'])['active']:fail('创建人已停用')
+    if release.LEVEL>=5:
+        import nurture
+        nurture.verify_job(c,j)
     if j['lead']:
         r=get(c,'leads',j['lead'])
         channel=get(c,'accounts',j['account'])['channel']
@@ -111,7 +130,10 @@ def review(b:dict,u=Depends(current)):
                 if j['status']!='pending':fail('任务状态已变化，请刷新后重试')
                 verify_job(c,j)
                 if action=='approve':
-                    if not prepared():fail('未配置可用渠道网关，请选择人工处理')
+                    if not route(c,get(c,'accounts',j['account'])):fail('未配置可用的投递渠道，请选择人工处理')
+                    if release.LEVEL>=4:
+                        import publishing
+                        publishing.verify_job(c,j)
                     status,msg='queued','等待到期提交'
                 else:status,msg='manual','等待人工执行'
             c.execute('UPDATE jobs SET status=?,result=? WHERE id=?',(status,msg,i))
@@ -125,15 +147,19 @@ def tick():
     with db() as c:expired=crm_plus.expired(c)
     if expired:
         with db(True) as c:crm_plus.retire_expired(c)
-    if not prepared():return
     with db() as c:
         if not one(c,"SELECT id FROM jobs WHERE status='queued' AND due<=? LIMIT 1",now()):return
     with db(True) as c:
         j=one(c,"SELECT * FROM jobs WHERE status='queued' AND due<=? ORDER BY due,id LIMIT 1",now())
         if not j:return
-        try:verify_job(c,j)
-        except HTTPException:
-            c.execute("UPDATE jobs SET status='cancelled',result='授权失效' WHERE id=?",(j['id'],))
+        try:
+            verify_job(c,j)
+            if release.LEVEL>=4:
+                import publishing
+                publishing.verify_job(c,j)
+            if not route(c,get(c,'accounts',j['account'])):fail('渠道配置失效，未投递')
+        except HTTPException as e:
+            c.execute("UPDATE jobs SET status='cancelled',result=? WHERE id=?",(str(e.detail)[:260],j['id']))
             return
         a=get(c,'accounts',j['account'])
         c.execute("UPDATE jobs SET status='sending',tries=tries+1 WHERE id=?",(j['id'],))
@@ -141,6 +167,21 @@ def tick():
     try:
         payload=dict(job_id=j['key'],kind=j['kind'],channel=a['channel'],account=a['remote_id'],target=j['sent_to'],
             title=j['title'],body=j['body'],has_video=bool(j['video_id']))
+        direct=None
+        if release.LEVEL>=4:
+            import publishing
+            direct=publishing.dispatch(j,a,payload)
+        if release.LEVEL>=5 and direct is None:
+            import nurture
+            direct=nurture.dispatch(j,a,payload)
+        status,msg=direct if direct is not None else gateway(j,payload)
+    except (httpx.HTTPError,ValueError,AttributeError,OSError,HTTPException,KeyError):pass
+    with db(True) as c:
+        c.execute("UPDATE jobs SET status=?,result=? WHERE id=? AND status='sending'",(status,msg,j['id']))
+        log(c,'系统','渠道提交 '+status,j['id'])
+
+def gateway(j,payload):
+        status,msg='uncertain','渠道未确认，请人工核对，不会自动重复发送'
         data=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
         ts=str(now())
         headers={'X-Flow-Time':ts,'X-Flow-Signature':signature(ts,data),'Idempotency-Key':j['key']}
@@ -153,10 +194,7 @@ def tick():
         if r.status_code in (200,201,202) and r.json().get('accepted') is True:
             status,msg='accepted','网关已接收，等待最终回执'
         elif 400<=r.status_code<500:status,msg='failed',f'网关拒绝请求（HTTP {r.status_code}）'
-    except (httpx.HTTPError,ValueError,AttributeError,OSError):pass
-    with db(True) as c:
-        c.execute("UPDATE jobs SET status=?,result=? WHERE id=? AND status='sending'",(status,msg,j['id']))
-        log(c,'系统','网关提交 '+status,j['id'])
+        return status,msg
 
 @router.post('/webhook')
 async def webhook(request:Request):

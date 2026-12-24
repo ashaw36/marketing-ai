@@ -26,6 +26,9 @@ export function writing(root,ctx){
  const kind=Object.hasOwn(configs,params.kind)?params.kind:'content'
  const [label,hint,verb,pic,description]=configs[kind]
  if(!jobs.has(kind))jobs.set(kind,{prompt:'',platform:'视频号',tone:'专业可信',result:'',sources:[]})
+ if(params.prompt && !jobs.get(kind)?.busy){
+  jobs.set(kind,{prompt:String(params.prompt).slice(0,10000),platform:params.platform||'视频号',tone:'专业可信',result:'',sources:[]})
+ }
  if(params.loaded?.result){
   const t=params.loaded
   jobs.set(kind,{prompt:t.prompt,...t.options,result:t.result.text,model:t.result.model,sources:t.result.sources,title:heading(t.result.text)})

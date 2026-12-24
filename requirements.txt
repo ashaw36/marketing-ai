@@ -30,3 +30,8 @@ starlette==1.11.2
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 uvicorn==0.55.0
+numpy==2.5.3
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+twilio==9.14.1
+pypdfium2==5.16.0

@@ -1,0 +1,29 @@
+.prj .workspace{align-items:start}
+.prj .workspace>*{min-width:0}
+.prj [data-panel] .row strong,.prj .prj-asset strong,.prj h3,.prj-item strong,.prj #prj-report{overflow-wrap:anywhere}
+.prj .prj-scene .stack{gap:9px}
+.prj .prj-scene .field input{max-width:110px}
+.prj .prj-scene textarea{min-height:70px;padding:6px 10px;line-height:1.6}
+.prj .prj-scene,.prj .prj-item{border-top:1px solid var(--line);padding:14px 0}
+.prj .prj-scene:last-child{border-bottom:1px solid var(--line)}
+.prj .prj-cells{display:grid;grid-template-columns:90px minmax(0,1fr);gap:15px;margin-top:9px;align-items:start}
+.prj .prj-still,.prj .prj-thumb{display:flex;align-items:center;justify-content:center;aspect-ratio:9/16;border-radius:9px;overflow:hidden;background:#123832;color:white;width:100%}
+.prj .prj-still>*,.prj .prj-thumb :is(img,video){display:block;width:100%;height:100%;object-fit:cover}
+.prj .prj-thumb{aspect-ratio:1}
+.prj .prj-assets{max-height:64vh;overflow:auto;display:grid;gap:13px;padding-right:4px}
+.prj .prj-asset{display:grid;grid-template-columns:68px minmax(0,1fr);align-items:center;gap:12px}
+.prj .prj-asset .row{gap:6px}
+.prj .prj-asset p{margin:3px 0}
+.prj .prj-asset .s-link{padding:2px;font-size:12px}
+.prj .prj-asset strong{font-size:13px}
+.prj .prj-item{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.prj .prj-item .tag{white-space:normal;overflow-wrap:anywhere}
+.prj .prj-empty{text-align:center;color:var(--muted);padding:36px 16px;border-radius:14px;background:#f7fbfa;border:1px dashed #bed6d0;font-size:13px;line-height:1.8}
+.prj .prj-empty svg{width:30px;height:30px;color:var(--primary)}
+.prj .prj-empty h3{color:#29433f;margin:12px 0 6px}
+.prj #prj-report{white-space:pre-wrap}
+.prj #prj-busy{position:fixed;bottom:32px;left:50%;transform:translateX(-50%);background:#123832;color:white;z-index:5}
+.prj .prj-dialog{width:min(90vw,540px);background:white;color:inherit;padding:18px;border-radius:18px;border:none}
+.prj .prj-dialog::backdrop{background:#0d2326a6}
+.prj .prj-media :is(video,img,audio){display:block;max-height:70vh;width:100%;margin-top:16px;object-fit:contain;border-radius:9px}
+@media(max-width:600px){.prj .prj-cells{grid-template-columns:58px minmax(0,1fr);gap:10px}.prj [data-tab]{font-size:12px;min-height:34px;padding:6px 8px}.prj .prj-scene .field input{max-width:78px}.prj .prj-assets{max-height:44vh}}
