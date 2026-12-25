@@ -261,6 +261,10 @@ def _freeze(database: Path) -> tuple[int, int]:
             db.execute('UPDATE prospect_plans SET interval_min=0, running=0')
         if version >= 5:
             db.execute("UPDATE nurture_plans SET status='paused' WHERE status='active'")
+        if version >= 8:
+            db.execute("""UPDATE creative_days SET work='failed',error='从备份恢复，已暂停制作，请核实后重试',
+                revision=revision+1
+                WHERE work IN ('waiting','writing','matching','rendering')""")
         if version >= 7:
             db.execute("""UPDATE presenter_jobs SET state='review',message='恢复前的任务，请先核对原订单'
                           WHERE state IN ('queued','rendering','packing','submitting')""")

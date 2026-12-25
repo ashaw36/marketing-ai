@@ -8,10 +8,13 @@ import math
 import os
 import re
 import secrets
+import time
+from pathlib import Path
 from urllib.parse import urlsplit
 import httpx
 import presenter_media as media
 import presenter_oss as oss
+import store
 
 DASH='https://dashscope.aliyuncs.com/api/v1'
 TTS='/services/aigc/multimodal-generation/generation'
@@ -27,6 +30,38 @@ VOICE_ID=re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}')
 
 class Uncertain(Exception):
     """A paid action may have been accepted. Operator reconciliation is required."""
+
+
+def _voice_path(ident):
+    if not isinstance(ident,str) or not re.fullmatch('[0-9a-f]{32}',ident):
+        raise Uncertain
+    return store.ROOT/'presenter-temp'/(ident+'.wav')
+
+
+def discard_voice(remote):
+    if not isinstance(remote,str) or not remote.startswith('localv_'):
+        return False
+    try:path=_voice_path(remote[7:])
+    except Uncertain:return False
+    path.unlink(missing_ok=True)
+    try:path.parent.rmdir()
+    except OSError:pass
+    return True
+
+
+def cleanup_voice(max_age=86400):
+    folder=store.ROOT/'presenter-temp'
+    try:paths=folder.glob('[0-9a-f]'*32+'.wav')
+    except OSError:return 0
+    removed=0
+    for path in paths:
+        try:
+            if path.is_file() and time.time()-path.stat().st_mtime>max_age:
+                path.unlink();removed+=1
+        except OSError:pass
+    try:folder.rmdir()
+    except OSError:pass
+    return removed
 
 
 def config():
@@ -47,7 +82,7 @@ def config():
 
 def pricing(model,seconds,script='',resolution='480P'):
     # Round up to whole seconds and whole fen to err on the side of a lower spend.
-    rate=8 if model=='video' else 90 if resolution=='720P' else 50
+    rate=8 if model=='video' else 0 if model=='voice' else 90 if resolution=='720P' else 50
     return math.ceil(seconds)*rate+math.ceil(len(script)*2*80/10000)
 
 
@@ -151,7 +186,8 @@ def submit(job,assets,voice,folder,guard,save_voice):
     auth=_auth(key)
     private = name=='bailian' and oss.enabled()
     if private:oss.validate()
-    shape=job['media']
+    voice_only=job['options'].get('layout')=='voice'
+    shape='image' if voice_only else job['media']
     wav=folder/'drive.wav'
     model='videoretalk' if shape=='video' else 'wan2.2-s2v'
     with httpx.Client(timeout=httpx.Timeout(150,connect=12),trust_env=False,follow_redirects=False) as client:
@@ -188,9 +224,22 @@ def submit(job,assets,voice,folder,guard,save_voice):
             seconds=media.audio(folder/'speech.wav',wav)
         if name=='bailian':
             validate_length(shape,seconds)
-            price=pricing(shape,seconds,job['script'] if job['mode']=='render' else '',job['options']['photo_resolution'])
+            price=pricing('voice' if voice_only else shape,seconds,
+                           job['script'] if job['mode']=='render' else '',job['options']['photo_resolution'])
             if price>job['budget']:
                 raise ValueError(f'按实际录音估算 ¥{price/100:.2f} 超出预算，未提交视频。已完成的语音环节可能计费')
+        if voice_only:
+            ident=secrets.token_hex(16)
+            durable=_voice_path(ident)
+            durable.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            import shutil
+            try:
+                shutil.copyfile(wav,durable)
+                guard('语音已生成，正在准备产品画面',60)
+            except BaseException:
+                discard_voice('localv_'+ident)
+                raise
+            return 'localv_'+ident,price
         guard('准备形象素材',30)
         face=media.prepare_face(assets['face'],shape,seconds,folder)
         guard('上传已授权素材',35)
@@ -223,6 +272,14 @@ def poll(job,path):
     name,host,key=config()
     auth=_auth(key)
     ref=job['remote']
+    if ref.startswith('localv_'):
+        ident=ref[7:]
+        source=_voice_path(ident)
+        if not source.is_file():raise Uncertain
+        import shutil
+        shutil.copyfile(source,path)
+        discard_voice(ref)
+        return True
     if not ID.fullmatch(ref):raise Uncertain
     with httpx.Client(timeout=httpx.Timeout(120,connect=10),trust_env=False,follow_redirects=False) as client:
         if name=='selfhost':

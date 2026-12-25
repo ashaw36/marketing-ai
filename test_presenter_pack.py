@@ -42,11 +42,11 @@ class PresenterPackaging(unittest.TestCase):
             with self.subTest(opt=opt),self.assertRaises(ValueError):
                 pack.package(self.clip,self.output,'文稿','标题',opt)
         with self.assertRaisesRegex(ValueError,'本地'):
-            pack.package('https://example.invalid/movie.mp4',self.output,'口播','标题',{})
+            pack.package('https://example.invalid/movie.mp4',self.output,'口播','标题',dict(layout='full'))
         with self.assertRaisesRegex(ValueError,'覆盖'):
-            pack.package(self.clip,self.clip,'口播','标题',{})
+            pack.package(self.clip,self.clip,'口播','标题',dict(layout='full'))
         with self.assertRaisesRegex(ValueError,'字幕'):
-            pack.package(self.clip,self.output,'','标题',{})
+            pack.package(self.clip,self.output,'','标题',dict(layout='full'))
         self.assertFalse(self.output.exists())
 
     def test_alignment_without_markers_keeps_text(self):
@@ -78,10 +78,10 @@ class PresenterPackaging(unittest.TestCase):
         self.output.write_bytes(b'previous')
         self.clip.write_bytes(b'not a video')
         with self.assertRaises(ValueError):
-            pack.package(self.clip,self.output,'文稿','标题',{})
+            pack.package(self.clip,self.output,'文稿','标题',dict(layout='full'))
         with patch.object(pack.subprocess,'run',side_effect=subprocess.TimeoutExpired('ffmpeg',2)):
             with self.assertRaises(TimeoutError):
-                pack.package(self.clip,self.output,'文稿','标题',{})
+                pack.package(self.clip,self.output,'文稿','标题',dict(layout='full'))
         self.assertEqual(self.output.read_bytes(),b'previous')
         self.assertFalse(list(self.tmp.glob('presenter-*')))
 
@@ -119,6 +119,36 @@ class PresenterPackaging(unittest.TestCase):
         duration,audio=pack._inspect(self.tmp,self.output,pack.time.monotonic()+30)
         self.assertAlmostEqual(duration,1.4,delta=.06)
         self.assertIsNone(audio)
+
+    def test_layout_pixels(self):
+        self.make_clip(self.clip,duration=2)
+        product=self.tmp/'红.png'
+        Image.new('RGB',(180,320),'red').save(product)
+        for layout,expected in [('full','000'),('intro','011'),('outro','110'),('bookends','010'),
+                                ('pip','111'),('smart','010'),('voice','111')]:
+            with self.subTest(layout=layout):
+                pack.package(self.clip,self.output,'欢迎来到展厅。产品工艺演示。欢迎联系咨询。','',
+                             dict(layout=layout,subtitles=False,headline=False),product=product,sample=True)
+                shots=[self.frame(t) for t in (.2,1.,1.8)]
+                self.assertEqual(''.join('1' if shot.getpixel((168,240))[0]>120 else '0' for shot in shots),expected)
+                self.assertEqual(shots[1].getpixel((290,120))[0]<50,layout in ('full','pip'))
+        pack.package(self.clip,self.output,'展厅介绍。','',dict(layout='full',subtitles=False,headline=False),sample=True)
+        self.assertEqual(self.frame(1).size,(360,640))
+        with self.assertRaises(ValueError):
+            pack.package(self.clip,self.output,'稿件','',dict(layout='pip'))
+        with self.assertRaises(ValueError):
+            pack.package(self.clip,self.output,'稿件','',dict(layout='smart',cuts='HHH'),product=product)
+
+    def test_recording_product_only(self):
+        example=Path(__file__).parent/'示例'/'咖啡店试饮.mp4'
+        self.ff('-i',example,'-t',3.2,'-vn','-ar','24000','-ac','1',self.tmp/'voice.wav')
+        self.make_clip(self.clip,'blue',.5)
+        pack.package(self.tmp/'voice.wav',self.output,'请先确认余位。','品牌',
+                     dict(layout='voice'),product=self.clip,sample=True)
+        seconds,audio=pack._inspect(self.tmp,self.output,pack.time.monotonic()+25)
+        self.assertEqual(audio,'aac')
+        self.assertAlmostEqual(seconds,3.2,delta=.12)
+        self.assertGreater(self.frame(1).getpixel((178,280))[2],175)
 
     def test_example_aac_copied_and_silence_measured(self):
         example=Path(__file__).parent/'示例'/'咖啡店试饮.mp4'

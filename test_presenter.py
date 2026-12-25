@@ -38,7 +38,7 @@ class Presenter(unittest.TestCase):
         self.clip=self.upload('face','avatar.mp4',self.sample.read_bytes())
         self.voice=p.create_voice(dict(kind='commercial',name='商用',voice_id='Cherry',proof='测试',authorized=True,expires=self.exp),self.u)['id']
         self.data=dict(items=[{'title':'原片','script':'工作日来喝一杯咖啡，提前两天预约。'}],client_id='a'*32,
-            voice=self.voice,mode='render',budget=5000,face=self.clip,confirmed=True)
+            voice=self.voice,mode='render',budget=5000,face=self.clip,options={'layout':'full'},confirmed=True)
         self.calls=[]
 
     def upload(self,kind,name,body):
@@ -157,6 +157,7 @@ class Presenter(unittest.TestCase):
         with self.assertRaises(HTTPException):p.queue(self.data,self.other)
         with self.assertRaises(HTTPException):p.queue({**self.data,'items':self.data['items']*11},self.u)
         with self.assertRaises(HTTPException):p.queue({**self.data,'items':[{},{}]},self.u)
+        with self.assertRaises(HTTPException):p.estimate({**self.data,'options':{'layout':'insert'}},self.u)
         p.queue(self.data,self.u)
         with self.assertRaises(HTTPException):p.queue({**self.data,'budget':9000},self.u)
         folder=self.tmp/'restored'
@@ -236,6 +237,20 @@ class Presenter(unittest.TestCase):
             p.tick()
             self.assertEqual(sent,['private'])
             self.assertEqual(self.current()['remote'],'private-1')
+
+    def test_voice_only_skips_lip_sync_video_api(self):
+        self.mock(self.provider)
+        product=self.upload('product','product.mp4',self.sample.read_bytes())
+        body={**self.data,'face':None,'product':product,'options':{'layout':'voice'}}
+        self.assertEqual(p.estimate(body,self.u)['count'],1)
+        p.queue(body,self.u)
+        self.assertTrue(p.tick())
+        self.assertTrue(self.current()['remote'].startswith('localv_'),self.current())
+        self.assertFalse(any(path.endswith('/video-synthesis') for path in self.calls))
+        self.immediate()
+        self.assertEqual(self.current()['state'],'verify',self.current())
+        self.assertTrue((self.root/'videos/1.mp4').is_file())
+        self.assertFalse(list(self.root.glob('presenter-*')))
 
     def test_real_audio_duration_stops_video_before_charging(self):
         self.mock(self.provider)

@@ -1,6 +1,7 @@
 import {mountAcquire} from './acquire.js'
 import {mountVideo} from './video.js'
 import {addFeatures,renderFeature} from './features.js'
+import {extendPages,menu,creative} from './creative_nav.js'
 import {queue} from './queue.js'
 import {wecom} from './wecom.js'
 import {inbox} from './inbox.js'
@@ -76,7 +77,9 @@ function auth(){
   catch(err){msg.hidden=false;msg.textContent=err.message;el.disabled=false}
  }
 }
+extendPages(pages)
 function navItem(id){
+ if(!pages[id])return ''
  if((pages[id]?.since||0)>(state.release||2))return ''
  if(['contacts','ops','services'].includes(id)&&state.user.role!=='admin')return ''
  const item=pages[id]
@@ -84,14 +87,16 @@ function navItem(id){
 }
 function drawShell(){
  document.body.classList.remove('show-nav')
- shell.innerHTML='<aside class="shell-nav"><div class="side-brand">'+word+'</div><div class="org row" style="flex-wrap:nowrap">'+icon('building-2')+'<span title="'+esc(state.org)+'">'+esc(state.org)+'</span></div><nav>'+nav.slice(0,-1).concat(state.user.role==='admin'?[nav.at(-1).slice(0,-1)]:[]).map(([group,...items],idx)=>(idx?'<div class="menu-head">'+group+'</div>':'<div style="height:6px"></div>')+items.map(i=>navItem(i[0])).join('')).join('')+
- '</nav><div class="profile">'+navItem('settings')+'<div class="person"><div class="avatar">'+esc([...state.user.name][0])+'</div><div style="min-width:0"><strong>'+esc(state.user.name)+'</strong><div class="muted">'+(state.user.role==='admin'?'管理员':'销售成员')+'</div></div><button class="flat push" id="exit" title="退出登录" aria-label="退出登录">'+icon('log-out')+'</button></div></div></aside>'+
+ const catalogue=menu(pages,navItem,icon,esc,state.user)
+ shell.innerHTML='<aside class="shell-nav"><div class="side-brand">'+word+'</div><div class="org row" style="flex-wrap:nowrap">'+icon('building-2')+'<span title="'+esc(state.org)+'">'+esc(state.org)+'</span></div><nav>' +catalogue.html+
+ '</nav><div class="profile"><div class="person"><div class="avatar">'+esc([...state.user.name][0])+'</div><div style="min-width:0"><strong>'+esc(state.user.name)+'</strong><div class="muted">'+(state.user.role==='admin'?'管理员':'销售成员')+'</div></div><button class="flat push" id="exit" title="退出登录" aria-label="退出登录">'+icon('log-out')+'</button></div></div></aside>'+
  '<button class="dimmer" aria-label="关闭导航"></button><main class="app-main"><header class="topbar"><button class="flat menu-toggle" aria-label="打开导航">'+icon('menu')+'</button><div class="crumb"></div><div class="model-pill push"><span class="dot"></span>'+esc((state.preview?'验收环境 · ':'')+state.model)+'</div><button class="flat" data-jump="tasks" title="销售任务">'+icon('calendar-check-2')+'<span class="hide-m">任务</span></button></header><div class="main-wrap"><div class="heading"></div><div id="page"></div></div></main>'
  $('#exit').onclick=async()=>{await api('/logout',{method:'POST'});location.replace('/')}
  $('.menu-toggle').onclick=()=>document.body.classList.add('show-nav')
  $('.dimmer').onclick=()=>document.body.classList.remove('show-nav')
  shell.onclick=e=>{const el=e.target.closest('[data-jump]');if(el)go(el.dataset.jump,el.dataset.arg?JSON.parse(el.dataset.arg):{})}
- icons()
+ catalogue.mount(shell.querySelector('.shell-nav nav'))
+icons()
 }
 function jump(page,label,ic,arg,cls='btn'){
  return '<button class="'+cls+'" data-jump="'+page+'" data-arg="'+esc(JSON.stringify(arg||{}))+'">'+(ic?icon(ic):'')+label+'</button>'
@@ -104,6 +109,7 @@ function view(page,params={}){
  document.body.classList.remove('show-nav')
  document.title=info.name+' · 见微'
  document.querySelectorAll('.nav-item').forEach(n=>n.classList.toggle('on',n.dataset.jump===page))
+ document.querySelector('.shell-nav nav')?.__jwSelect?.(page)
  $('.crumb').innerHTML='<span>'+info.group+'</span><i>/</i><strong>'+info.name+'</strong>'
  const today=new Date()
  $('.heading').innerHTML='<div><h1>'+info.name+'</h1><p>'+info.desc+'</p></div>'+(page==='home'?'<div class="row hint">'+icon('calendar-days')+today.toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'})+'</div>':'')
@@ -111,7 +117,7 @@ function view(page,params={}){
  $('#page').replaceChildren(root)
  root.innerHTML='<div class="initial">加载中…</div>'
  window.scrollTo(0,0)
- const handler={home,create:writing,queue,library,publish:distribution,campaign:distribution,settings,inbox,wecom,ops:async(root,ctx)=>(await import('./ops.js')).ops(root,ctx),contacts:async(root,ctx)=>(await import('./contacts.js')).contacts(root,ctx),video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks}[page]||renderFeature
+ const handler={home,queue,library,publish:distribution,campaign:distribution,settings,inbox,wecom,ops:async(root,ctx)=>(await import('./ops.js')).ops(root,ctx),contacts:async(root,ctx)=>(await import('./contacts.js')).contacts(root,ctx),video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks,create:creative,remix:creative,assets:creative,works:creative,planner:creative,benchmark:creative,writing:async(root,ctx)=>(await import('./creative.js')).writingPage(root,ctx)}[page]||renderFeature
  const options={...state,mode:page,params,api,go,toast,title:params.title,script:params.script,refresh,icon,esc,icons,fmt,jump,field}
  const showErr=e=>{if(root.isConnected){root.innerHTML='<div class="card empty-flow">'+esc(e.message)+jump(page,'重新加载','refresh-cw')+'</div>';icons()}}
  try{

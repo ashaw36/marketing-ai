@@ -20,6 +20,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
  }
  const mediaName={image:'图片',video:'视频',audio:'音频'}
  const modeName={render:'文案生成',drive:'录音驱动',pack:'本机包装'}
+ const layoutLabels={insert:'产品中插',full:'全程出镜',intro:'开头出镜',outro:'结尾出镜',bookends:'首尾出镜',pip:'画中画',smart:'智能出镜',voice:'只用声音'}
  const modeHelp={
   render:'以授权音色朗读文案并驱动口型，支持一次提交 10 条。',
   drive:'用已有录音驱动口型，原声保留，一次制作一条。',
@@ -58,10 +59,11 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
  <section class="card pad stack ps-source"><div class="row between"><h3>口播方式</h3><span class="quiet" data-ps-worker></span></div>
  <div class="ps-modes" role="group" aria-label="口播方式">${Object.entries(modeName).map(([key,label])=>button('mode',label,{render:'wand-sparkles',drive:'mic',pack:'film'}[key],'',key)).join('')}</div>
  <p class="hint" data-ps-mode-help></p>
+ <label class="field" data-ps-layout hidden>数字人出镜方式<select name="layout">${Object.entries(layoutLabels).map(([k,label])=>option(k,label)).join('')}</select></label>
  <div class="grid2 ps-pickers">${slot('face','形象模板')}${slot('voice','发声音色','voice')}${slot('audio','驱动录音')}
  <div data-ps-original><label>声音</label><div class="ps-original">${icon('volume-2')}保留视频原声</div></div></div>
  <p class="quiet" data-ps-quality hidden></p></section>
- <section class="card pad stack ps-copy"><div class="row between"><h3>口播文案</h3><div class="row" data-ps-batch>${button('duplicate','复制本条','copy','s-link')}${button('more','新增文案','plus')}</div></div>
+ <section class="card pad stack ps-copy"><div class="row between"><h3>口播文案</h3><div class="row">${button('draft','AI 生成文案','sparkles','s-link')}<div class="row" data-ps-batch>${button('duplicate','复制本条','copy','s-link')}${button('more','新增文案','plus')}</div></div></div>
  <div class="row" data-ps-items></div>
  <label class="field"><span>视频标题</span><input name="title" required maxlength="100" placeholder="例如 新品上市，三分钟看懂核心功能"></label>
  <label class="field"><span class="row between">口播正文<span class="quiet" data-ps-count></span></span><textarea name="script" rows="5" required maxlength="800"></textarea></label>
@@ -103,14 +105,15 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
  const pane=k=>q(`[data-panel="${k}"]`)
  const options=()=>({
   photo_resolution:f.photo_resolution.value,
-  ratio:f.ratio.value,resolution:Number(f.resolution.value),headline:f.headline.checked,subtitles:f.subtitles.checked,
+  ratio:f.ratio.value,resolution:Number(f.resolution.value),headline:f.headline.checked,subtitles:f.subtitles.checked,layout:mode==='render'?(f.layout?.value||'insert'):'full',
   highlight:f.subtitles.checked?f.highlight.value.trim().replaceAll('，',','):'',accent:f.accent.value
  })
  const clearConsent=()=>{f.confirmed.checked=false;q('[data-ps-estimate]').textContent=''}
  const contexts={pack:'我已核对原视频、字幕和素材的用途授权。',render:'确认全部素材和声音已获授权，同意将制作所需资料发送至配置的合成服务，可能产生费用。',drive:'确认形象、录音和文案已获授权，同意将制作所需资料发送至配置的合成服务，可能产生费用。'}
  const scriptLimit=()=>mode==='render'?600:800
  const invalidItem=()=>items.findIndex(r=>!r.title.trim()||!r.script.trim()||wordCount(r.title)>100||wordCount(r.script)>scriptLimit())
- const relevant=()=>['face',...(mode==='render'?['voice']:mode==='drive'?['audio']:[]),'product','logo']
+ const voiceOnly=()=>mode==='render'&&f.layout?.value==='voice'
+ const relevant=()=>voiceOnly()?['voice','product','logo']:['face',...(mode==='render'?['voice']:mode==='drive'?['audio']:[]),'product','logo']
  const commercial=()=>mode!=='pack'&&data.provider==='bailian'
  const cents=()=>/^\d+(?:\.\d{1,2})?$/.test(f.budget.value)?Math.round(Number(f.budget.value)*100):0
  function blocker(){
@@ -118,7 +121,9 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   if(mode!=='pack'&&!data.gpu)return '请在项目目录运行「配置数字人.cmd」，或切换到本机包装。'
   if(mode!=='pack'&&!data.worker)return '后台制作服务未启动，请联系管理员。'
   if(mode!=='render'&&items.length>1)return '此方式只支持一条文案，请切回文案生成。'
-  if(!choices.face)return mode==='pack'?'请上传或选择含原声的口播视频。':'请上传或选择形象模板。'
+  if(!choices.face&&!voiceOnly())return mode==='pack'?'请上传或选择含原声的口播视频。':'请上传或选择形象模板。'
+  if(mode==='render'&&options().layout!=='full'&&!choices.product)return '当前出镜方式需要授权产品素材，或改为全程出镜。'
+  if(voiceOnly()&&!choices.product)return '只用声音时，请选择有权使用的产品画面。'
   if(mode==='render'&&!choices.voice)return '请从声音库选择有效音色。'
   if(mode==='drive'&&!choices.audio)return '请上传或选择驱动录音。'
   for(const k of relevant())if(choices[k]&&!available(k).some(x=>x.id===+choices[k]))return `请重新选择有效的${tags[k]}。`
@@ -132,7 +137,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   const photo=asset('face')?.media==='image'
   q('[data-ps-photo]').hidden=!photo
   q('[data-ps-price]').textContent=photo?'照片驱动 · 录音须短于 20 秒':'视频驱动 · ¥0.08 / 秒'
-  q('[data-ps="estimate"]').disabled=busy||!choices.face||!(mode==='drive'?choices.audio:choices.voice)||invalidItem()>=0
+  q('[data-ps="estimate"]').disabled=busy||(!choices.face&&!voiceOnly())||(mode==='render'&&options().layout!=='full'&&!choices.product)||!(mode==='drive'?choices.audio:choices.voice)||invalidItem()>=0
   q('[data-ps-total]').textContent=items.length+' 条合计上限 ¥'+(cents()*items.length/100).toFixed(2)
   const reason=blocker(),start=q('[data-start]')
   start.disabled=busy||!!reason||!f.confirmed.checked
@@ -140,10 +145,12 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   q('[data-ps-reason]').textContent=reason||(!f.confirmed.checked?'请先核对并确认授权。':'完成后需预览并审核，才能转入发布。')
  }
  function frame(){
-  const face=asset('face'),o=options(),scene=q('.ps-scene')
+  const face=voiceOnly()?asset('product'):asset('face'),o=options(),scene=q('.ps-scene')
   const wrap=q('.ps-frame')
   wrap.classList.toggle('ps-horizontal',o.ratio==='16:9')
-  wrap.classList.toggle('ps-has-face',!!face)
+  wrap.classList.toggle('ps-has-face',!!face&&!voiceOnly())
+  wrap.classList.toggle('ps-voice-only',voiceOnly())
+  q('[data-ps-preview-note]').textContent=voiceOnly()?'仅使用已选授权音色，搭配产品实拍画面':'版式示意，实际效果以成片为准'
   wrap.style.setProperty('--accent',o.accent)
   if(previewId!==choices.face){
    previewId=choices.face
@@ -200,8 +207,9 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
  function selectSources(){
   for(const k of Object.keys(choices)){
    const select=f[k],slot=select.closest('[data-slot]'),rows=available(k)
-   const required=!['product','logo'].includes(k)
+   const required=k==='product'?mode==='render'&&options().layout!=='full':k!=='logo'
    const availableLabel=rows.length?`请选择${tags[k]}`:`暂无可用${tags[k]}`
+   if(k==='product')slot.querySelector('label').textContent=required?'产品素材（当前方式需要）':'产品素材（可选）'
    select.innerHTML=option('',required?availableLabel:'不使用')+rows.map(r=>option(r.id,`${r.name} · #${r.id}`)).join('')
    if(!rows.some(x=>x.id===+choices[k]))choices[k]=''
    select.value=choices[k]
@@ -214,6 +222,8 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   q('[data-ps-quality]').innerHTML=warnings?`素材提示　${warnings}`:''
   q('[data-ps-quality]').hidden=!warnings
   q('[data-ps-original]').hidden=mode!=='pack'
+  q('[data-ps-layout]').hidden=mode!=='render'
+  q('[data-ps-layout] select').disabled=mode!=='render'
   icons()
   frame()
  }
@@ -580,6 +590,18 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
     return
    }
    case 'estimate':return estimate()
+   case 'draft':
+    return open('按产品资料生成口播文案',`<p class="hint">本机文案规则可用。配置大模型时会按服务配置处理下面的产品信息。生成后可人工改写。此步骤不生成音频、口型或视频。</p>${field('brief','产品信息和创作要求','required maxlength="3000" placeholder="介绍产品、目标客户、卖点和期望时长"}')}${submit('生成并填入草稿')}`,async fd=>{
+      const answer=await api('/generate',{method:'POST',body:{kind:'content',prompt:fd.get('brief').trim(),options:{platform:'视频号'}}})
+      const part=name=>{const match=answer.text.match(new RegExp('【'+name+'】\\s*([\\s\\S]*?)(?=【(?:标题|口播|分镜|发布文案)】|$)'));return match?match[1].trim():''}
+      const title=part('标题').slice(0,100),script=part('口播')
+      if(!title||!script||script.length>600)throw new Error('没有取得符合口播要求的文案。请重试或精简产品说明。')
+      items[index]={title,script}
+      clearConsent()
+      await refresh()
+      sync()
+      toast('已生成文案草稿。请核对再估价和提交。')
+    })
    case 'options':
     q('.ps-options').open=true
     q('.ps-options').scrollIntoView({block:'nearest'})
@@ -624,6 +646,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   if(el.name==='confirmed'){order();return}
   if(el.name!=='budget')clearConsent()
   else f.confirmed.checked=false
+  if(el.name==='layout'){selectSources();sync();return}
   if(Object.hasOwn(choices,el.name)){
    choices[el.name]=el.value
    selectSources()

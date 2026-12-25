@@ -1,16 +1,16 @@
 # 见微 · AI 营销工作台
 
-**当前版本 v0.6.4** · Windows x64 · 单企业部署
+**当前版本 v0.6.5** · Windows x64 · 单企业部署
 
 见微把内容创作、视频制作、官网咨询和客户跟进放在同一个工作台。管理员可以用已授权的形象和文稿制作数字人口播，销售成员可以根据客户咨询和企业资料准备回复、安排跟进。
 
-[下载 Windows 安装器](https://github.com/ashaw36/marketing-ai/releases/download/v0.6.4/Download-Jianwei.cmd) · [使用说明](使用说明.md) · [离线手册](https://github.com/ashaw36/marketing-ai/releases/download/v0.6.4/Jianwei-v0.6.4-docs.zip) · [数字人快速上手](docs/数字人快速上手.md) · [开发进度](docs/开发进度.md) · [验收清单](docs/v0.6.4一次性验收.md)
+[下载 Windows 安装器](https://github.com/ashaw36/marketing-ai/releases/download/v0.6.5/Download-Jianwei.cmd) · [使用说明](使用说明.md) · [离线手册](https://github.com/ashaw36/marketing-ai/releases/download/v0.6.5/Jianwei-v0.6.5-docs.zip) · [数字人快速上手](docs/数字人快速上手.md) · [AI 内容创作与智能混剪](docs/智能混剪.md) · [内容日历](docs/内容日历.md) · [开发进度](docs/开发进度.md) · [验收清单](docs/v0.6.5一次性验收.md)
 
 已下载发行包的用户可单独下载上方的离线手册，解压后从 `使用说明.md` 开始。安装包内的说明保留首次发布时的内容，本页与离线手册已按当前功能修订。
 
 ## 第一次打开
 
-1. 将上方的 `Download-Jianwei.cmd` 保存到一个空文件夹，预留约 12 GB，双击运行。脚本会下载、校验并组装出 `Jianwei-v0.6.4` 文件夹。也可从[发布页](https://github.com/ashaw36/marketing-ai/releases/tag/v0.6.4)查看下载文件和校验值。
+1. 将上方的 `Download-Jianwei.cmd` 保存到一个空文件夹，预留约 12 GB，双击运行。脚本会下载、校验并组装出 `Jianwei-v0.6.5` 文件夹。也可从[发布页](https://github.com/ashaw36/marketing-ai/releases/tag/v0.6.5)查看下载文件和校验值。
 2. 打开新文件夹，按用途选择下表中的启动文件。两个空间的账号和业务数据彼此独立，首次进入分别创建管理员，没有预设密码。
 3. 初次体验可先导入[示例线索](示例/示例线索.csv)，或用[示例视频](示例/咖啡店试饮.mp4)测试字幕包装。具体步骤见[使用说明](使用说明.md)。
 
@@ -65,3 +65,5 @@ py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -p "test_*.py"
 py -3 -B -X utf8 qa/check_docs.py
 ```
+
+

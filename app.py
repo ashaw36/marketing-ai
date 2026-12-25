@@ -11,7 +11,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from store import *
 import documents
 import local_model,security,crm,studio,delivery,inbox,re
-import wecom, contacts, amap, generations, operations
+import wecom, contacts, amap, generations, operations, planner
 
 def run_queue(stop):
     while not stop.wait(1):
@@ -36,7 +36,7 @@ async def lifespan(app):
     if os.getenv('FLOW_WORKER','1')!='0':
         targets.extend([run_queue, wecom.worker])
     for module in release.modules():
-        if hasattr(module,'worker') and (module.__name__ in ('projects','presenter') or os.getenv('FLOW_WORKER','1')!='0'):
+        if hasattr(module,'worker') and (module.__name__ in ('projects','presenter','planner') or os.getenv('FLOW_WORKER','1')!='0'):
             targets.append(module.worker)
     threads = [threading.Thread(target=f,args=(stop,),daemon=True,name=f.__module__+'.'+f.__name__) for f in targets]
     for t in threads:t.start()

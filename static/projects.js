@@ -198,6 +198,7 @@ export async function projects(root, {api, esc, icons, icon, fmt, toast, go, par
     }
   }
   function open(project) {
+    if(project.content?.remix)return go('remix',{project})
     draft=structuredClone(project)
     dirty=false
     editor()

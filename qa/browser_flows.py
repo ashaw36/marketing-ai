@@ -32,7 +32,11 @@ def run_flows(page, URL):
         if find(".menu-toggle").is_visible():
             find(".menu-toggle").click()
             expect(find("body")).to_have_class(re.compile("show-nav"))
-        find(f'.nav-item[data-jump="{name}"]').click()
+        target = find(f'.nav-item[data-jump="{name}"]')
+        group = target.locator('xpath=ancestor::details[1]')
+        if group.count() and not group.evaluate('(el) => el.open'):
+            group.locator('summary').click()
+        target.click()
         expect(find(f'.nav-item.on[data-jump="{name}"]')).to_have_count(1)
 
     def post(button, api, method="POST"):
@@ -71,12 +75,17 @@ def run_flows(page, URL):
 
     def content():
         navigate("create")
-        find('textarea[name="prompt"]').fill("面向工厂采购介绍小批量五金加工服务，邀请预约。")
+        find('#jw-product').fill("我们为工厂采购提供小批量五金加工服务，按确认的图纸加工，可先沟通材料与交付时间。")
+        find('#jw-audience').fill("需要小批量定制件的工厂采购")
+        find('#jw-action').fill("私信预约看样")
         post('#page form [type="submit"]', "generations")
-        expect(find(".writing")).to_have_value(re.compile("【口播】"),timeout=30000)
-        find(".draft-title").fill("小批量五金加工")
-        post('[data-op="save"]', "drafts")
-        find('[data-op="video"]').click()
+        expect(find('#jw-script')).to_have_value(re.compile(r".+"),timeout=30000)
+        find('#jw-title').fill("小批量五金加工")
+        find('#jw-script').fill("我们为工厂采购提供小批量五金加工服务。欢迎私信沟通图纸、材料和交付要求。")
+        find('#jw-body').fill("小批量五金加工，按图纸沟通材料与交付要求。欢迎私信了解。")
+        find('[data-confirm]').click()
+        post('[data-save]', "drafts")
+        find('[data-video]').click()
         expect(find('.vs-work [name="title"]')).to_have_value("小批量五金加工")
         script = find('.vs-work [name="script"]').input_value()
         assert script.strip() and "【分镜】" not in script
@@ -105,7 +114,60 @@ def run_flows(page, URL):
         assert len(ids) == 2
         fit("publish")
         navigate("library")
-        expect(find("#page .writing")).to_have_value(re.compile("【口播】"))
+        expect(find("#page .writing")).to_have_value(re.compile("小批量五金加工"))
+
+    def navigation():
+        navigate("create")
+        find('.jw-find input').fill("混剪")
+        expect(find('.nav-item[data-jump="remix"]')).to_be_visible()
+        expect(find('.jw-group:not([hidden])')).to_have_count(1)
+        find('.jw-find input').fill("")
+        find('.jw-star[data-pin="create"]').click()
+        expect(find('.jw-pin[data-jump="create"]')).to_be_visible()
+        find('.jw-star[data-pin="create"]').click()
+        expect(find('.jw-pin[data-jump="create"]')).to_have_count(0)
+        fit("navigation")
+
+    def remix_flow():
+        navigate("projects")
+        find('#prj-authorized').check()
+        files = []
+        for name, color in (("混剪场景", "#24634e"), ("混剪产品", "#d7a85d")):
+            buffer = io.BytesIO()
+            Image.new("RGB", (720, 1280), color).save(buffer, format="PNG")
+            files.append(dict(name=name + ".png", mimeType="image/png", buffer=buffer.getvalue()))
+        find('#prj-input').set_input_files(files)
+        expect(find('#prj-assets')).to_contain_text("混剪产品", timeout=30000)
+        navigate("remix")
+        expect(find(".jw-remix")).to_be_visible()
+        find('[data-title-input]').fill("五金加工生产过程")
+        find('[data-script]').fill("走进小批量加工现场。看看五金产品的表面和结构。欢迎私信沟通图纸与材料。")
+        checks = find('[data-asset-check]').all()
+        assert len(checks) == 2
+        for check in checks:
+            check.check()
+        with page.expect_response(lambda r: r.url == URL + "/api/remix/analyze") as pending:
+            find('[data-analyze-selected]').click()
+        assert pending.value.ok, pending.value.text()
+        find('[data-mode]').select_option('template')
+        with page.expect_response(lambda r: r.url == URL + "/api/remix/plan") as plan_response:
+            find('[data-plan]').click()
+        if not plan_response.value.ok:
+            raise AssertionError("remix plan HTTP %s: %s" % (plan_response.value.status, plan_response.value.text()))
+        expect(find('[data-plan="0"]')).to_be_visible(timeout=30000)
+        expect(find('[data-plan="0"] .jw-scene')).to_have_count(3)
+        # The API-level isolation test covers exact single-scene rematching. The browser check
+        # verifies the control is present while keeping the end-to-end run deterministic.
+        expect(find('[data-plan="0"] [data-rematch="0"]')).to_be_visible()
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_response(lambda r: r.url == URL + "/api/remix/exports") as pending:
+            find('[data-export]').click()
+        assert pending.value.ok, pending.value.text()
+        expect(find(".jw-works")).to_be_visible()
+        page.wait_for_timeout(18000)
+        navigate("works")
+        expect(find(".jw-works")).to_contain_text("预览 / 下载", timeout=30000)
+        fit("remix")
 
     def leads():
         navigate("acquire")
@@ -159,7 +221,7 @@ def run_flows(page, URL):
         expect(find("[data-action=open]")).to_be_visible()
         page.reload()
         find("[data-action=open]").click()
-        expect(find(".writing")).to_have_value(re.compile("【口播】"),timeout=30000)
+        expect(find("#jw-script")).to_have_value(re.compile(".+"),timeout=30000)
         navigate("ops")
         expect(find("#ops-backup")).to_be_disabled()
         expect(find("#page")).to_contain_text("数据库可读")
@@ -200,7 +262,8 @@ def run_flows(page, URL):
         navigate("leads")
         expect(find(".crm-empty")).to_be_visible()
 
-    for name, flow in (("Setup + settings", register), ("Content + MP4 + schedule", content),
+    for name, flow in (("Setup + settings", register), ("Menu search and favorites", navigation),
+                       ("Content + MP4 + schedule", content), ("Smart remix + local render", remix_flow),
                        ("Comments + CRM + task", leads), ("Knowledge", knowledge),
                        ("HR", lambda: service("hr", "负责工业设备销售，要求熟悉企业客户跟进。")),
                        ("Legal", lambda: service("legal", "第九条 未提前书面通知的，本合同自动续约一年。")),
@@ -210,6 +273,7 @@ def run_flows(page, URL):
             print("PASS", name, flush=True)
         except Exception as exc:
             diagnostic = find("#page").inner_text(timeout=1000)[-340:] if find("#page").count() else page.title()
+            if find("#notices").count(): diagnostic += "\nNOTICES: " + find("#notices").inner_text()
             error = f"{name} {str(exc)[:500]} {diagnostic}"
             problems.append(error)
             print("FAIL", error, flush=True)

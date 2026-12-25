@@ -171,7 +171,8 @@ def preview(i: int, u=Depends(current)):
 
 
 def _ids(content):
-    return {s['asset'] for s in content['scenes']} | {content.get('music'), content.get('voice')}
+    return {s['asset'] for s in content['scenes']} | {content.get(k) for k in
+        ('logo','music','voice','anchor','intro','outro')}
 
 
 @router.delete('/assets/{i}')
@@ -191,6 +192,11 @@ def delete_asset(i: int, u=Depends(current)):
     except OSError:
         logging.warning('Asset %s is locked on disk after removal; cleanup required.', i)
         return {'ok': True, 'warning': '素材已移出列表，文件被占用，请联系管理员清理。'}
+    try:
+        import remix_render
+        remix_render.invalidate(u['id'])
+    except (ImportError,OSError):
+        logging.warning('Remix derivative cache cleanup is pending for user %s',u['id'])
     return {'ok': True}
 
 
@@ -227,6 +233,12 @@ def _validate(c, u, body):
                                   'caption': clean(scene.get('caption'), 500)})
     if sum(s['seconds'] for s in content['scenes']) > 180 or len(_script(content)) > 6000:
         fail('工程总长不能超过 180 秒，字幕合计最多 6000 字。')
+    # Remix plans carry an explicit private recipe; reject partial forged options.
+    if type(body.get('remix')) is bool and body['remix']:
+        import remix_plan
+        content = remix_plan.validate_extra(c,u,body,content)
+    elif any(k in body for k in ('anchor','intro','outro','logo')) or body.get('original') is True:
+        fail('混剪配置不完整，请重新生成方案')
     return content
 
 
@@ -330,12 +342,17 @@ def tick():
         content = json.loads(item['content'])
         scenes = content['scenes']
         with db() as c:
-            paths = {k: str(_path(_mine(c, 'project_assets', k, item['author'])['filename']))
-                     for k in _ids(content) if k}
+            records = {k:_mine(c,'project_assets',k,item['author']) for k in _ids(content) if k}
+            paths = {k:str(_path(row['filename'])) for k,row in records.items()}
+            metadata = {k:json.loads(row['metadata']) for k,row in records.items()}
         output = store.ROOT / 'videos' / f'{i}.mp4'
-        engine.render_video([paths[s['asset']] for s in scenes], str(output), item['title'], item['script'],
-                            paths.get(content.get('music')), paths.get(content.get('voice')),
-                            sum(s['seconds'] for s in scenes), content['style'], scenes=scenes, face=content['face'])
+        if content.get('remix'):
+            import remix_render
+            remix_render.render(content,paths,item['title'],item['script'],str(output),item['author'],metadata)
+        else:
+            engine.render_video([paths[s['asset']] for s in scenes], str(output), item['title'], item['script'],
+                                paths.get(content.get('music')), paths.get(content.get('voice')),
+                                sum(s['seconds'] for s in scenes), content['style'], scenes=scenes, face=content['face'])
         error = ''
     except (ValueError, RuntimeError, TimeoutError) as exc:
         error = str(exc)[:320] or '合成失败，请检查素材。'

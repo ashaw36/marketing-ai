@@ -12,6 +12,7 @@ import time
 from PIL import Image, ImageColor, ImageDraw, ImageOps, UnidentifiedImageError
 
 import media_engine as media
+import presenter_story as story
 
 FPS = media.FPS
 MAX_SECONDS = 300
@@ -19,13 +20,15 @@ MAX_PAGES = 240
 MAX_PIXELS = 4096 * 2160
 MAX_OUTPUT = 256 * 1024 ** 2
 DEFAULTS = dict(ratio='9:16', resolution=720, subtitles=True, headline=True,
-                highlight='', accent='#46E2BA')
+                highlight='', accent='#46E2BA', layout='insert', cuts='')
 
 
 def _options(options):
     if not isinstance(options,dict):
         raise ValueError('请检查包装选项。')
     opts = {**DEFAULTS, **options}
+    if opts['layout'] not in story.LAYOUTS or not isinstance(opts['cuts'],str) or not re.fullmatch('[HP]{0,16}',opts['cuts']):
+        raise ValueError('请核对出镜方式与分镜计划。')
     if opts['ratio'] not in ('9:16','16:9') or type(opts['resolution']) is not int or opts['resolution'] not in (720,1080):
         raise ValueError('支持 9:16 或 16:9，分辨率 720 或 1080。')
     if any(type(opts[k]) is not bool for k in ('subtitles','headline')):
@@ -89,8 +92,13 @@ def _inspect(folder,path,deadline):
     return seconds, audio[1] if audio else None
 
 
+def _audio_input(path):
+    return ['-protocol_whitelist','file','-format_whitelist','wav','-i',str(path)]
+
+
 def _silences(folder,path,seconds,deadline):
-    output=_run(folder,[*_input(path),'-map','0:a:0','-t',str(seconds),'-af',
+    inputs=_audio_input(path) if path.suffix.lower()=='.wav' else _input(path)
+    output=_run(folder,[*inputs,'-map','0:a:0','-t',str(seconds),'-af',
         'silencedetect=noise=-36dB:d=0.18,ametadata=mode=print:file=-','-f','null','-'],
         deadline,'无法分析原始音轨，请检查音频编码。',capture='markers',limit=60)
     pauses=[]
@@ -360,7 +368,7 @@ def _canvas(stream,label,w,h):
     ]
 
 
-def _broll(folder,product,w,h,start,duration):
+def _product(folder,product,w,h,duration):
     image=_still(product)
     if image is None:
         inputs=['-stream_loop','-1','-t',f'{duration:.3f}',*_input(product)]
@@ -376,6 +384,11 @@ def _broll(folder,product,w,h,start,duration):
         inputs=['-protocol_whitelist','file','-i','product.png']
         graph=[f"[1:v:0]zoompan=z='1.035-0.035*on/{count}':x='iw/2-iw/zoom/2':"
                f"y='ih/2-ih/zoom/2':d={count}:s={w}x{h}:fps={FPS},setsar=1[product]"]
+    return inputs,graph
+
+
+def _broll(folder,product,w,h,start,duration):
+    inputs,graph=_product(folder,product,w,h,duration)
     fade=round(min(.18,duration*.2),3)
     graph.extend([
         f'[product]format=yuva420p,fade=t=in:st=0:d={fade}:alpha=1,'
@@ -384,14 +397,41 @@ def _broll(folder,product,w,h,start,duration):
     return inputs,graph
 
 
+def _shots(folder,product,w,h,script,seconds,opts):
+    layout=opts['layout']
+    windows=story.ranges(layout,script,seconds,opts['cuts'])
+    if layout=='full' and product is None:
+        return [],['[presenter]null[withproduct]']
+    if layout=='insert':
+        a,b=windows[0]
+        return _broll(folder,product,w,h,a,b-a)
+    inputs,graph=_product(folder,product,w,h,seconds)
+    if layout=='voice':
+        graph.append('[product]null[withproduct]')
+    elif layout=='pip':
+        pw,ph=round(w*.145)*2,round(h*.145)*2
+        pad=round(min(w,h)*.048)
+        top=round(min(w,h)*.16)
+        graph += [
+            f'[presenter]scale={pw}:{ph},setsar=1,pad=iw+8:ih+8:4:4:white[inset]',
+            f'[product][inset]overlay=W-w-{pad}:{top}:repeatlast=1[withproduct]']
+    else:
+        # Filter expressions contain validated numeric boundaries only.
+        expr='+'.join(f'between(t,{a:.4f},{b:.4f})' for a,b in windows) or '0'
+        graph.append(f"[presenter][product]overlay=0:0:enable='{expr}':repeatlast=1[withproduct]")
+    return inputs,graph
+
+
 def package(source:Path,target:Path,script:str,title:str,options:dict,product:Path|None=None,
-            logo:Path|None=None,cues:list|None=None) -> None:
+            logo:Path|None=None,cues:list|None=None,*,sample=False) -> None:
     """Burn overlays onto authorized local footage and preserve its first audio track."""
     if not isinstance(script,str) or len(script)>6000 or not isinstance(title,str) or len(title)>500:
         raise ValueError('口播文稿最多 6000 字，标题最多 500 字。')
     opts=_options(options)
     source=_local(source,100)
     product=_local(product,40) if product is not None else None
+    if not product and opts['layout'] not in ('full',):
+        raise ValueError('所选出镜方式需要一份授权产品图片或视频。')
     logo=_local(logo,40) if logo is not None else None
     dest=media._local_path(target,input_file=False)
     if dest in (source,product,logo):
@@ -400,23 +440,38 @@ def package(source:Path,target:Path,script:str,title:str,options:dict,product:Pa
         raise ValueError('请选择本地输出路径。')
     if opts['subtitles'] and not script.strip() and not cues:
         raise ValueError('请填写字幕原文、提供时间轴或关闭字幕。')
-    unit=opts['resolution']
+    unit=360 if sample else opts['resolution']
     w,h=unit,unit*16//9
     if opts['ratio']=='16:9':
         w,h=h,w
     deadline=time.monotonic()+600
     with tempfile.TemporaryDirectory(prefix='presenter-',dir=dest.parent) as tmp:
         folder=Path(tmp)
-        seconds,audio=_inspect(folder,source,deadline)
+        wav=source.suffix.lower()=='.wav' and opts['layout']=='voice'
+        if wav:
+            import wave
+            with wave.open(str(source)) as src:
+                seconds=src.getnframes()/src.getframerate()
+            if not .2<=seconds<=MAX_SECONDS:
+                raise ValueError('录音时长超限。')
+            audio='pcm_s16le'
+        else:
+            seconds,audio=_inspect(folder,source,deadline)
+        if sample:seconds=min(seconds,8)
         frames=round(seconds*FPS)
-        inputs=_input(source)
-        graph=_canvas('0:V:0','presenter',w,h)
+        inputs=_audio_input(source) if wav else _input(source)
+        graph=[] if opts['layout']=='voice' else _canvas('0:V:0','presenter',w,h)
         live='presenter'
         index=1
-        if product:
-            duration=min(seconds*.34,5.6)
-            start=(seconds-duration)*.56
-            extra,effects=_broll(folder,product,w,h,start,duration)
+        if wav:
+            extra,effects=_product(folder,product,w,h,seconds)
+            inputs+=extra
+            graph+=effects
+            live='product'
+            index+=1
+            soundtrack=['-map','0:a:0','-c:a','aac','-b:a','160k']
+        elif product and opts['layout']!='full':
+            extra,effects=_shots(folder,product,w,h,script,seconds,opts)
             inputs+=extra
             graph+=effects
             live='withproduct'
@@ -444,13 +499,14 @@ def package(source:Path,target:Path,script:str,title:str,options:dict,product:Pa
             graph.append(f'[{live}][text]overlay=0:{pos}:repeatlast=1[captioned]')
             live='captioned'
         graph.append(f'[{live}]format=yuv420p[output]')
-        soundtrack=['-an']
-        if audio:
+        if not wav:
+            soundtrack=['-an']
+        if audio and not wav:
             soundtrack=['-map','0:a:0','-c:a','copy'] if audio=='aac' else ['-map','0:a:0','-c:a','aac','-b:a','160k']
         stage=folder/'output.mp4'
         _run(folder,[*inputs,'-filter_complex',';'.join(graph),'-map','[output]',*soundtrack,
             '-map_metadata','-1','-map_chapters','-1','-abort_on','empty_output+empty_output_stream',
-            '-c:v','libx264','-threads','3','-preset','veryfast','-crf','18','-maxrate','6200k','-bufsize','12400k',
+            '-c:v','libx264','-threads','3','-preset','veryfast','-crf','24' if sample else '18','-maxrate','6200k','-bufsize','12400k',
             '-t',str(seconds),'-fs',str(MAX_OUTPUT),'-movflags','+faststart','output.mp4'],
             deadline,'包装失败，请检查源视频、产品素材和剩余磁盘空间。')
         if not stage.is_file() or not 0<stage.stat().st_size<MAX_OUTPUT:

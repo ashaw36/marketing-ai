@@ -1,19 +1,21 @@
 """Cumulative, explicit schema for local releases. Safe to import during offline restores."""
-LEVEL = 7
-VERSION = '0.6.4'
+LEVEL = 8
+VERSION = '0.6.5'
 MODULES = {
     3: ('prospect',),
     4: ('projects','publishing'),
     5: ('nurture',),
     6: ('documents','services','avatars','geo'),
     7: ('presenter',),
+    8: ('remix','planner'),
 }
 TABLES = {
     3: 'prospect_plans prospect_candidates prospect_plays prospect_queries',
     4: 'project_assets video_projects project_exports publish_bindings publish_results',
     5: 'nurture_plans nurture_targets nurture_costs nurture_calls nurture_routes',
     6: 'doc_policies doc_history org_units doc_gaps service_cases service_events avatar_profiles avatar_runs geo_brands geo_questions geo_observations geo_posts',
-    7: 'presenter_files presenter_voices presenter_jobs',
+    7: 'presenter_files presenter_voices presenter_jobs presenter_registry',
+    8: 'remix_analysis remix_items creative_plans creative_days creative_references creative_deliveries',
 }
 
 

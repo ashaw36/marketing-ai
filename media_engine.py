@@ -132,7 +132,7 @@ def _captions(script: str, font: ImageFont.FreeTypeFont, frames: int) -> list[tu
 
 
 def _artwork(folder: Path, title: str, script: str, style: str, frames: int, face: str = "default",
-             timeline=None) -> list[tuple[int, int, str]]:
+             timeline=None, subtitle: str = "box") -> list[tuple[int, int, str]]:
     base = Image.new("RGBA", (WIDTH, HEIGHT), (8, 13, 23, 0))
     alpha = Image.new("L", (1, HEIGHT))
     alpha.putdata([
@@ -165,6 +165,8 @@ def _artwork(folder: Path, title: str, script: str, style: str, frames: int, fac
                       stroke_width=1, stroke_fill=(7, 15, 25, 105))
     draw.text((54, 1200), "AI 辅助制作", fill=(255, 255, 255, 190), font=_font(19), anchor="lt",
               stroke_width=1, stroke_fill=(9, 15, 22, 100))
+    if subtitle not in ("box","outline","accent","none"):
+        raise ValueError("请选择支持的字幕样式。")
     caption = _font(39, face)
     result = []
     pages = []
@@ -177,13 +179,18 @@ def _artwork(folder: Path, title: str, script: str, style: str, frames: int, fac
         raise ValueError("时间轴长度不一致，或超过 240 页字幕。")
     for i, (start, end, page_lines) in enumerate(pages):
         image = base.copy()
-        if page_lines:
+        if page_lines and subtitle != "none":
             pen = ImageDraw.Draw(image)
             x = (WIDTH - max(caption.getlength(line) for line in page_lines)) / 2 - 23
             y = 1070 - 55 * len(page_lines)
-            pen.rounded_rectangle((x, y - 19, WIDTH - x, 1074), radius=16, fill=(5, 11, 23, 204))
+            if subtitle == "box":
+                pen.rounded_rectangle((x, y - 19, WIDTH - x, 1074), radius=16, fill=(5, 11, 23, 204))
+            elif subtitle == "accent":
+                pen.rounded_rectangle((x, y - 19, WIDTH - x, 1074), radius=16, fill=COLORS[style])
             for j, line in enumerate(page_lines):
-                pen.text((WIDTH / 2, y + j * 55), line, font=caption, fill="white", anchor="mt")
+                pen.text((WIDTH / 2, y + j * 55), line, font=caption, fill="white", anchor="mt",
+                         stroke_width=3 if subtitle == "outline" else 0,
+                         stroke_fill=(5, 11, 23, 245) if subtitle == "outline" else None)
         name = f"caption{i}.png"
         image.save(folder / name, compress_level=2)
         result.append((start, end, name))
@@ -269,7 +276,8 @@ def _audio(music: Path | None, voice: Path | None, seconds: int) -> tuple[list[s
 
 def render_video(sources: list[str], output: str, title: str, script: str,
                  music: str | None = None, voice: str | None = None,
-                 seconds: int = 15, style: str = "blue", *, scenes=None, face: str = "default") -> None:
+                 seconds: int = 15, style: str = "blue", *, scenes=None, face: str = "default",
+                 subtitle: str = "box") -> None:
     """Build a portrait MP4. Optional scene captions share the exact video cuts."""
     if not isinstance(sources, (list, tuple)) or not 1 <= len(sources) <= 24:
         raise ValueError("请选择 1 至 24 个图片或视频素材。")
@@ -313,7 +321,7 @@ def render_video(sources: list[str], output: str, title: str, script: str,
                 raise ValueError(failure)
 
         frames = FPS * seconds
-        captions = _artwork(folder, title.strip(), script.strip(), style, frames, face, timeline)
+        captions = _artwork(folder, title.strip(), script.strip(), style, frames, face, timeline, subtitle)
         clips = []
         end = 0
         # Sequential encoding limits peak memory even when several source videos are 4K.

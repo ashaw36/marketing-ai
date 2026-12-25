@@ -68,3 +68,4 @@ docker run --rm --gpus all --network none \
 ## 已完成与待实测
 
 在仓库根目录运行 `python -m unittest -v gpu.test_musetalk_runner`。该组测试使用纯色画面和静音，实际运行 FFmpeg 和 FFprobe，替换模型执行步骤，核对短片、照片、驱动音轨、长度限制、不完整结果拒收和失败清理。此处未在 NVIDIA 主机完成镜像构建、全套模型下载、GPU 显存压测或真实人像口型验收。部署后需依次执行模型完整性检查、GPU 加载、本人短片和长片验证，并人工确认嘴型、身份细节与授权范围。
+
