@@ -35,8 +35,9 @@ def check_docs(root, package=None):
     for name in required:
         if current not in (root/name).read_text('utf-8-sig')[:500]:
             raise ValueError(f'Check the version at the top of {name}, expected {current}')
-    if f'/releases/download/{current}/Download-Jianwei.cmd' not in (root/'README.md').read_text('utf-8'):
-        raise ValueError('Update the Windows release link')
+    readme = (root/'README.md').read_text('utf-8')
+    if '](qa/package.py)' not in readme or f']({current}.sha256)' not in readme:
+        raise ValueError('Update the Windows package link')
     graph = {}
     for page in pages:
         if included is not None and page not in included:
@@ -46,10 +47,13 @@ def check_docs(root, package=None):
             for line in text.splitlines():
                 if line.startswith('#') or '/releases/download/' in line or '/releases/tag/' in line:
                     for version in re.findall(r'v\d+\.\d+\.\d+', line):
-                        if version != current:
+                        historical = page.name.startswith('v0.6.4') and version == 'v0.6.4'
+                        if version != current and not historical:
                             raise ValueError(f'Check {page.name} for stale version {version}')
         links = set()
         for _, link, _ in LINK.findall(text):
+            if link == f'{current}.sha256':
+                continue
             target = local_target(root, page, link)
             if target is None:
                 continue
