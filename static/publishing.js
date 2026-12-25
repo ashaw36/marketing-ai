@@ -9,6 +9,8 @@ export async function publishing(root,{api,esc,toast,go,user,fmt}){
  }
  async function render(){
   const {accounts,results}=await api('/publishing')
+  const browser=await api('/browser-publish')
+  const jobs=(await api('/jobs')).filter(j=>j.kind==='publish'&&j.video_id&&['pending','manual','queued','uncertain'].includes(j.status))
   root.innerHTML=`<div class="stack jw-publishing">
    <div class="card pad stack"><div class="row between"><h3>抖音开放平台</h3>
     <div class="row"><button class="btn" data-jump="settings">登记渠道账号</button><button class="btn primary" data-jump="publish">去排期</button></div></div>
@@ -21,7 +23,15 @@ export async function publishing(root,{api,esc,toast,go,user,fmt}){
    </div>
    <div class="card pad stack"><div class="row between"><h3>作品核验</h3><button class="btn" data-jump="publishing">刷新</button></div>
    ${results.map(r=>`<article class="stack inset"><div class="row between"><strong>${esc(r.title)} · ${esc(r.name)}</strong><span class="muted">任务 #${r.job} · ${fmt(r.updated)}</span></div><p>${esc(r.detail)}</p><div class="hint">作品 ID　${esc(r.item||'未返回')}</div>
-    ${r.item&&admin&&r.status==='accepted'?`<form class="row" data-job="${r.job}"><input name="evidence" placeholder="作品链接或审核意见" maxlength="400" required><select name="outcome"><option value="yes">已核实发布</option><option value="no">审核未通过</option></select><button class="btn">登记核验</button></form>`:''}</article>`).join('')||'<div class="empty-flow">直连提交后可在这里核对作品编号与平台审核结果。</div>'}</div></div>`
+    ${r.item&&admin&&r.status==='accepted'?`<form class="row" data-job="${r.job}"><input name="evidence" placeholder="作品链接或审核意见" maxlength="400" required><select name="outcome"><option value="yes">已核实发布</option><option value="no">审核未通过</option></select><button class="btn">登记核验</button></form>`:''}</article>`).join('')||'<div class="empty-flow">直连提交后可在这里核对作品编号与平台审核结果。</div>'}</div></div>
+   <div class="card pad stack"><div class="row between"><h3>本机浏览器自动发布</h3><span class="tag ${browser.live?'gray':'gray'}">${browser.live?'已启用实时模式':'预览模式'}</span></div>
+    <p class="hint">Cookie 只保存在本机 Playwright 浏览器资料中，LLM 只生成不含凭据的动作计划。平台登录过期、验证码或页面变化时会暂停并转人工。</p>
+    ${admin?`<form class="row" data-browser-profile><select name="account" required><option value="">选择发布账号</option>${accounts.filter(a=>['抖音','小红书','视频号','快手'].includes(a.channel)).map(a=>`<option value="${a.id}">${esc(a.channel)} · ${esc(a.name)}</option>`).join('')}</select><input name="profile_name" required maxlength="64" placeholder="例如 douyin-main"><button class="btn">登记浏览器资料</button></form>`:''}
+    <div class="notice-box">先在本机运行 <code>browser_login.py</code> 完成可见浏览器登录，再创建发布计划。默认只生成计划，不会点击发布。实时执行必须显式开启 BROWSER_PUBLISH_LIVE，并再次人工确认。</div>
+    <label class="field">计划方式<select id="browser-planner"><option value="rules">本地规则（推荐）</option><option value="model">已配置的 AI 模型</option></select></label>
+    ${jobs.length?jobs.slice(0,20).map(j=>`<article class="inset row between"><div><strong>${esc(j.title)}</strong><div class="quiet">任务 #${j.id} · ${esc(j.channel)} · ${esc(j.status)}</div></div><button class="btn sm" data-browser-plan="${j.id}">生成发布计划</button></article>`).join(''):'<div class="empty-flow">暂无可建立浏览器计划的成片发布任务。</div>'}
+    ${browser.runs.map(r=>`<article class="inset"><div class="row between"><strong>计划 #${r.id} · ${esc(r.title)}</strong><span class="tag gray">${esc(r.state)} · ${esc(r.planner||'rules')}</span></div><p class="hint">${esc(r.detail||'等待执行')}</p>${admin&&['planned','failed','needs_manual'].includes(r.state)?`<button class="btn sm" data-browser-run="${r.id}">确认并执行</button>`:''}</article>`).join('')}
+   </div></div>`
   root.querySelectorAll('form').forEach(f=>{
    const account=f.dataset.id
    f.onsubmit=e=>{
@@ -33,6 +43,10 @@ export async function publishing(root,{api,esc,toast,go,user,fmt}){
    const clear=f.querySelector('button[type=button]')
    if(clear)clear.onclick=()=>{if(confirm('解除直连后，新排期可以通过已配置的通用网关投递。确认解除？'))send('',{account},clear)}
   })
+  const profileForm=root.querySelector('[data-browser-profile]')
+  if(profileForm)profileForm.onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData(profileForm));try{await api('/browser-publish/profiles',{method:'POST',body:b});toast('浏览器资料已登记，请运行本机登录助手');await render()}catch(err){toast(err.message,'error')}}
+  root.querySelectorAll('[data-browser-plan]').forEach(button=>button.onclick=async()=>{button.disabled=true;try{const r=await api('/browser-publish/plans',{method:'POST',body:{job:Number(button.dataset.browserPlan),planner:root.querySelector('#browser-planner')?.value||'rules'}});toast(`计划 #${r.id} 已生成，当前不会发布`);await render()}catch(err){toast(err.message,'error')}finally{button.disabled=false}})
+  root.querySelectorAll('[data-browser-run]').forEach(button=>button.onclick=async()=>{if(!confirm('确认使用本机已登录的浏览器资料执行这个发布计划？遇到验证码会暂停，平台可能记录一次发布操作。'))return;button.disabled=true;try{const r=await api('/browser-publish/runs/'+button.dataset.browserRun+'/execute',{method:'POST',body:{confirmed:true}});toast(r.detail||'浏览器任务已完成');await render()}catch(err){toast(err.message,'error')}finally{button.disabled=false}})
  }
  await render()
 }

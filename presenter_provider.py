@@ -166,6 +166,44 @@ def _auth(key):
     return {'Authorization':'Bearer '+key}
 
 
+def _endpoint_label(host):
+    """Return a non-secret endpoint label for diagnostics and audit logs."""
+    if not isinstance(host, str) or not host:
+        return ''
+    try:
+        u=urlsplit(host)
+    except ValueError:
+        return ''
+    if u.scheme not in ('http','https') or not u.hostname:
+        return ''
+    return u.hostname.lower() + (u.path.rstrip('/') if u.path not in ('','/') else '')
+
+
+def diagnostics():
+    """Describe local configuration without returning a credential or secret value."""
+    name,host,key=config()
+    return {
+        'provider': name,
+        'configured': name!='off',
+        'endpoint': _endpoint_label(host),
+        'workspace': os.getenv('PRESENTER_WORKSPACE','').strip() if name=='bailian' else '',
+        'storage': 'private_oss' if name=='bailian' and oss.enabled() else ('trial' if name=='bailian' else ''),
+        'key_present': bool(key),
+    }
+
+
+def check_connection():
+    """Run the read-only provider check and return a redacted result for CLI use."""
+    report=diagnostics()
+    if not report['configured']:
+        return {**report,'ready':False,'message':'未配置数字人服务。请在本机运行「配置数字人.cmd」'}
+    try:
+        ready,message=connection()
+    except Exception:
+        return {**report,'ready':False,'message':'连接检查失败，请核对地域、权限、额度和存储配置'}
+    return {**report,'ready':bool(ready),'message':str(message)[:240]}
+
+
 def connection():
     name,host,key=config()
     if name=='off':return False,'未配置服务。可在工作台目录运行「配置数字人.cmd」'

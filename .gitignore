@@ -7,6 +7,7 @@ runtime/
 data/
 preview-data/
 backups/
+browser-profiles/
 *.sqlite*
 *.db
 *.db-*
@@ -23,6 +24,7 @@ qa/*
 !qa/live.py
 !qa/package.py
 !qa/check_docs.py
+!qa/bailian_check.py
 !qa/content_flows.py
 !qa/market_flows.py
 !qa/knowledge_flows.py

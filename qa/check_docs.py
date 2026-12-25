@@ -47,7 +47,8 @@ def check_docs(root, package=None):
             for line in text.splitlines():
                 if line.startswith('#') or '/releases/download/' in line or '/releases/tag/' in line:
                     for version in re.findall(r'v\d+\.\d+\.\d+', line):
-                        historical = page.name.startswith('v0.6.4') and version == 'v0.6.4'
+                        historical_name = re.match(r'^(v\d+\.\d+\.\d+)一次性验收\.md$', page.name)
+                        historical = bool(historical_name and version == historical_name.group(1) and version != current)
                         if version != current and not historical:
                             raise ValueError(f'Check {page.name} for stale version {version}')
         links = set()
