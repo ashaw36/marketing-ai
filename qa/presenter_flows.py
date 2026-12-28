@@ -203,6 +203,12 @@ def run(page,url):
         click('item','0')
         expect(el('#ps-form [name=title]')).to_have_value('第一篇')
         el('.ps-work [name=photo_resolution]').select_option('720P')
+        # This fixture has a portrait and audio but no product footage.
+        layout=el('#ps-form [name=layout]')
+        layout.select_option('insert')
+        expect(el('[data-ps=estimate]')).to_be_disabled()
+        layout.select_option('full')
+        expect(el('[data-ps=estimate]')).to_be_enabled()
         el('.ps-work [name=confirmed]').check()
         expect(el('[data-start]')).to_be_disabled()
         click('estimate')
@@ -216,6 +222,7 @@ def run(page,url):
         body=next(b for p,b in events if p=='/jobs')
         assert body['budget']==325 and body['confirmed']
         assert body['voice']==2 and body['options']['photo_resolution']=='720P'
+        assert body['options']['layout']=='full'
         assert [x['title'] for x in body['items']]==['第一篇','第二篇']
         click('script','1')
         expect(el('#ps-modal')).to_contain_text('demo-remote-0')
