@@ -73,6 +73,28 @@ def exercise(browser,url):
     saved=page.request.get(url+'/api/nurture/plans').json()[0]
     assert saved['account']==account and saved['status']=='pending'
     assert page.request.get(url+'/api/jobs').json()==[]
+    result=request('leads/batch',dict(rows=[
+        dict(company='测试同名店',city='成都',note='展会咨询',source='展会'),
+        dict(company='测试同名店',city='成都',note='供应商咨询',source='广告'),
+        dict(company='测试甲店',phone='02800000000',source='展会'),
+        dict(company='测试乙店',phone='02800000000',source='广告')]))
+    assert result['added']==2 and len(result['reviews'])==2
+    page.goto(url+'/#leads')
+    page.on('dialog',lambda d:d.accept())
+    el('[data-growth-list=review]').click()
+    el('.gw-result').filter(has_text='测试乙店').click()
+    expect(el('.gw')).to_contain_text('不同企业共用电话')
+    el('[data-gw=separate]').click()
+    expect(el('[data-gw=crm]')).to_contain_text('客户档案')
+    el('[data-gw=back]').click()
+    el('.gw-result').filter(has_text='测试同名店').click()
+    expect(el('.gw')).to_contain_text('同城同名企业')
+    el('[data-gw^=merge-]').click()
+    expect(el('[data-gw=crm]')).to_contain_text('客户档案')
+    el('[data-gw=back]').click()
+    expect(el('.gw')).to_contain_text('暂无待核对身份')
+    merged=page.request.get(url+'/api/leads/'+str(result['ids'][0])).json()['lead']
+    assert set(merged['sources'])=={'展会','广告'}
     assert not errors,errors
     context.close()
     print('PASS prospect to map, shortlist, report, CRM, consent and pending follow-up')

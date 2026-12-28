@@ -39,6 +39,29 @@ def _matches(c,r,exclude=0):
         matches.update(row['id'] for row in hits)
     return matches
 
+def business_conflict(c,r):
+    """Weak identifiers need a human decision, never an automatic CRM merge."""
+    if not r['company']:
+        return None
+    if not r['phone'] and not r['channel_id'] and r['city']:
+        if _matches(c,r):
+            return None
+        matches=allrows(c,"""SELECT id FROM leads WHERE company=? COLLATE NOCASE AND city=? COLLATE NOCASE
+                            ORDER BY id LIMIT 20""",r['company'],r['city'])
+        if matches:
+            return 'company',[m['id'] for m in matches]
+    elif r['phone'] and '*' not in r['phone']:
+        matches=_matches(c,r)
+        if len(matches)==1:
+            old=get(c,'leads',next(iter(matches)))
+            if old['company'] and (old['company'].casefold()!=r['company'].casefold() or
+                    (old['city'] and r['city'] and old['city']!=r['city'])) and (
+                    old['phone']==r['phone'] or one(c,"""SELECT 1 FROM crm_identities WHERE lead=? AND target=?
+                    AND channel IN ('短信','AI 外呼','人工电话')""",old['id'],r['phone'])):
+                return 'switchboard',[old['id']]
+    return None
+
+
 def duplicate(c,r,exclude=0):
     return bool(_matches(c,r,exclude))
 
@@ -138,15 +161,24 @@ def batch(b:dict,u=Depends(current)):
         auto=u['role']=='admin' and not b.get('owner') and not pool
         target=owner(c,u,b.get('owner'))
         ids=[]
+        pending=[]
         for row in rows:
-            i=add(c,u,sanitize(row),target,auto)
+            data=sanitize(row)
+            if release.LEVEL>=10 and business_conflict(c,data):
+                import growth
+                key=growth.defer_business(c,u,data,row,target,auto,pool)
+                if key:pending.append(key)
+                continue
+            i=add(c,u,data,target,auto)
             if not i:continue
             extra.profile(c,i,row,STAGES[0])
             if pool:extra.offer(c,i,u)
             else:extra.first_task(c,i,get(c,'leads',i)['owner'])
             ids.append(i)
         log(c,u,'导入线索',len(ids))
-    return dict(added=len(ids),skipped=len(rows)-len(ids),ids=ids)
+    result=dict(added=len(ids),skipped=len(rows)-len(ids),ids=ids)
+    if pending:result['reviews']=pending
+    return result
 
 BULK_ACTIONS={
     'assign':'分配负责人','pool':'转入公海','segment':'分组与标签','follow':'新建跟进',

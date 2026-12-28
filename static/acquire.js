@@ -187,6 +187,7 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
     const indexes = pageIndexes(s)
     const receipt = s.receipt ? '<div class="aq-receipt">' + icon('badge-check') +
       '本次新增 ' + Number(s.receipt.added) + ' 条，跳过 ' + Number(s.receipt.skipped) + ' 条' +
+      (s.receipt.reviews?.length ? '<button type="button" class="aq-link" data-growth-list="review">其中 '+s.receipt.reviews.length+' 条身份待核对</button>' : '') +
       action('leads', '查看线索', 'arrow-right', 'aq-link') + '</div>' : ''
     const title = '<div class="aq-head"><div><strong>线索预览</strong><span>' + total + ' 条</span></div>' +
       (total ? '<div class="aq-actions">' + destinations + action('all', '全选已加载', '', 'aq-link', s.busy || s.saved.size === total) +

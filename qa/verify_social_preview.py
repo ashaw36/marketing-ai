@@ -13,11 +13,17 @@ with tempfile.TemporaryDirectory() as tmp:
         AI_MODEL='',AI_BASE_URL='',AI_API_KEY='',COOKIE_SECURE='0',SETUP_CODE='',
         DELIVERY_URL='',FLOW_WEBHOOK_SECRET='',WECOM_KF_ENABLED='0',FLOW_BACKUP_DIR='')
     import uvicorn,app,acquisition
+    feed=iter([
+        dict(type='message',text='想了解价格',channel_id='demo-visitor',external_id='evt1'),
+        dict(type='form',text='表单留资',phone='+86 13800000000',channel_id='',external_id='evt2'),
+        dict(type='message',text='补充咨询报价',phone='13800000000',channel_id='demo-second',external_id='evt3')
+    ])
     def fake(*a,**kw):
         assert a[1]=='https://feed.invalid'
-        return dict(mode='own',target='demo',items=[dict(type='message',text='想了解价格',channel_id='demo-visitor',
-            external_id='evt1',consent=True,consent_scope='报价咨询',consent_expires=int(time.time())+86400,
-            can_store_contact=True,consent_proof='测试许可')],next_cursor='1')
+        item=next(feed)
+        return dict(mode='own',target='demo',items=[dict(item,
+            consent=item['type']=='message',consent_scope='报价咨询',consent_expires=int(time.time())+86400,
+            can_store_contact=True,consent_proof='测试许可')],next_cursor=item['external_id'])
     acquisition._query=fake
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
@@ -62,6 +68,21 @@ with tempfile.TemporaryDirectory() as tmp:
             assert jobs[0]['status']=='pending' and not jobs[0]['tries']
             assert not errors,errors
             print('PASS authorized inbound inquiry, draft editing, review queue, no outgoing call')
+            post(f'prospect/plans/{i}/search',{})
+            post(f'prospect/plans/{i}/search',{})
+            page.goto(url+'/#leads')
+            el('[data-growth-list=review]').click()
+            el('.gw-result').click()
+            expect(el('.gw')).to_contain_text('手机号相同，平台身份待核对')
+            expect(el('[name=grant]')).not_to_be_checked()
+            el('[name=grant]').check()
+            page.once('dialog',lambda dialog:dialog.accept())
+            el('[data-gw^=merge-]').click()
+            expect(el('.gw')).to_contain_text('报价咨询')
+            expect(el('[name=dm]')).to_be_visible()
+            assert page.request.get(url+'/api/jobs').json()==jobs
+            assert not errors,errors
+            print('PASS same-account form and DM linked after separate review, no automatic delivery')
             browser.close()
     finally:
         server.should_exit=True

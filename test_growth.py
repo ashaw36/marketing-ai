@@ -56,6 +56,91 @@ class GrowthFlow(unittest.TestCase):
                        consent=True,consent_proof='测试回执 1',consent_scope='限本次产品咨询',
                        consent_expires=store.now()+86400,can_store_contact=True),**values}
 
+    def pending_form(self, **options):
+        p=self.plan()
+        self.query(p,[self.message(type='form',channel_id='',phone='+86 13800000000',text='表单留资')])
+        second=self.message(**dict(dict(external_id='msg-2',channel_id='dm-only',phone='13800000000',text='想了解报价'),**options))
+        self.query(p,[second])
+        i=growth.listing(mode='review',u=self.u)['items'][0]['id']
+        item=growth.detail('candidate',i,self.u)
+        m=item['review']['matches'][0]
+        self.assertFalse(item['lead'] or item['grant'] or item['draft'])
+        return p,i,dict(action='merge',version=item['version'],lead=m['id'],lead_version=m['version'])
+
+    def test_link_form_dm_requires_admin_and_separate_grant(self):
+        p,i,b=self.pending_form()
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,b,self.a)
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,dict(b,lead_version=0),self.u)
+        self.query(p,[self.message(external_id='msg-3',channel_id='dm-only',text='需要报价和交付信息',phone='13800000000')])
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,b,self.u)
+        b['version']=growth.detail('candidate',i,self.u)['version']
+        growth.resolve_review(i,dict(b,grant=True,consent_proof='客户端输入无效'),self.u)
+        info=growth.detail('candidate',i,self.u)
+        self.assertEqual(info['lead'],b['lead'])
+        self.assertEqual(info['grant']['bound_account'],1)
+        self.assertTrue(info['draft'])
+        self.assertFalse(growth.listing(mode='review',u=self.u)['items'])
+        self.assertEqual(crm.items(u=self.u)['total'],1)
+        lead=crm.detail(info['lead'],self.u)
+        self.assertEqual(set(lead['lead']['sources']),{'抖音 · 留资表单','抖音 · 私信'})
+        self.assertEqual(len([x for x in lead['events'] if x['kind']=='客户消息']),3)
+        self.query(p,[self.message(type='form',channel_id='',phone='13800000000',text='原表单补充需求')])
+        updated=crm.detail(info['lead'],self.u)
+        self.assertEqual(len([x for x in updated['events'] if x['kind']=='客户消息']),4)
+        with store.db() as c:
+            self.assertEqual(store.one(c,'SELECT proof FROM crm_identities')['proof'],'测试回执 1')
+        self.assertEqual(delivery.jobs(self.u),[])
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,b,self.u)
+
+    def test_link_does_not_infer_grant_or_revive_refusals(self):
+        p,i,b=self.pending_form(consent=False)
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,dict(b,grant=True,consent_proof='不可补造'),self.u)
+        growth.resolve_review(i,b,self.u)
+        info=growth.detail('candidate',i,self.u)
+        self.assertTrue(info['draft'])
+        self.assertFalse(info['grant'])
+        with self.assertRaises(HTTPException):
+            growth.submit(i,dict(body='回复',due=store.now()+30,account=1,version=info['version'],
+                lead_version=info['lead_version']),self.u)
+        self.query(p,[self.message(channel_id='dm-only',external_id='msg-stop',text='不要再联系')])
+        self.assertEqual(crm.detail(b['lead'],self.u)['lead']['permission'],'已拒绝')
+
+    def test_pending_link_never_reopens_a_refused_lead(self):
+        p,i,b=self.pending_form()
+        crm.activity(b['lead'],dict(kind='客户消息',body='不要再联系'),self.u)
+        info=growth.detail('candidate',i,self.u)
+        self.assertTrue(info['review']['matches'][0]['blocked'])
+        self.assertIsNone(info['review']['evidence'])
+        b['lead_version']=info['review']['matches'][0]['version']
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,dict(b,grant=True),self.u)
+        growth.resolve_review(i,b,self.u)
+        current=growth.detail('candidate',i,self.u)
+        self.assertFalse(current['draft'] or current['grant'])
+        self.assertEqual(crm.detail(b['lead'],self.u)['lead']['permission'],'已拒绝')
+        with store.db() as c:
+            self.assertFalse(store.one(c,'SELECT * FROM crm_identities WHERE lead=?',b['lead']))
+
+    def test_no_cross_account_link_or_fabricated_legacy_consent(self):
+        p,i,b=self.pending_form()
+        self.query(self.plan(target='account2'),[self.message(channel_id='another',phone='13800000000',text='需要报价')])
+        j=next(x['id'] for x in growth.listing(mode='review',u=self.u)['items'] if x['id']!=i)
+        self.assertEqual(growth.detail('candidate',j,self.u)['review']['matches'],[])
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(j,b,self.u)
+        with store.db(True) as c:
+            c.execute('ALTER TABLE growth_marks DROP COLUMN review')
+            growth.migrate(c)
+            growth.migrate(c)
+        self.assertIsNone(growth.detail('candidate',i,self.u)['review']['evidence'])
+        growth.resolve_review(i,b,self.u)
+        self.assertFalse(growth.detail('candidate',i,self.u)['grant'])
+
     def test_map_bookmark_report_import_and_permission(self):
         response=dict(status='1',pois=[dict(name='测试咖啡店',address=address,cityname='成都') for address in ('甲路','乙路')])
         with patch('acquisition._query',return_value=response):

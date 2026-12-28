@@ -8,6 +8,7 @@ from fastapi import HTTPException
 import acquisition
 import crm
 import crm_plus
+import growth
 import store
 
 
@@ -35,6 +36,63 @@ class LeadPoolTests(unittest.TestCase):
         crm.identity(i,dict(version=self.read(i)['version'],channel='短信',target='13800000000',
                              permission='已授权',scope='到店预约',proof='同意回访 #123',
                              expires=store.now()+86400),self.admin)
+
+    def test_company_conflict_is_held_until_review(self):
+        rows=[dict(company='示例商行',city='成都',note='实地拜访',source='展会'),
+              dict(company='示例商行',city='成都',note='有批发需求',source='广告')]
+        res=crm.batch(dict(rows=rows),self.admin)
+        self.assertEqual(res['added'],1)
+        old=res['ids'][0]
+        self.assertEqual(self.read(old)['sources'],['展会'])
+        i=res['reviews'][0]
+        self.assertEqual(crm.batch(dict(rows=rows),self.admin)['reviews'],[i])
+        info=growth.detail('candidate',i,self.admin)
+        self.assertEqual(info['review']['kind'],'company')
+        payload=dict(action='merge',version=info['version'],lead=old,lead_version=self.read(old)['version'])
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,payload,self.a)
+        with self.assertRaises(HTTPException):
+            growth.resolve_review(i,dict(payload,lead_version=0),self.admin)
+        growth.resolve_review(i,payload,self.admin)
+        self.assertEqual(self.read(old)['sources'],['展会','广告'])
+        self.assertIn('有批发需求',str(crm.detail(old,self.admin)['events']))
+        self.assertNotIn('reviews',crm.batch(dict(rows=rows),self.admin))
+        self.assertEqual(crm.items(u=self.admin)['total'],1)
+
+    def test_shared_switchboard_is_not_a_second_delivery_address(self):
+        rows=[dict(company='示例甲店',city='成都',phone='02800000000',source='展会'),
+              dict(company='示例乙店',city='成都',phone='02800000000',source='广告',tags=['成都'])]
+        res=crm.batch(dict(rows=rows,owner=self.a['id']),self.admin)
+        self.assertEqual(res['added'],1)
+        old=res['ids'][0]
+        i=res['reviews'][0]
+        info=growth.detail('candidate',i,self.admin)
+        self.assertEqual(info['review']['kind'],'switchboard')
+        result=growth.resolve_review(i,dict(action='separate',version=info['version'],lead=old,
+            lead_version=self.read(old)['version']),self.admin)
+        new=self.read(result['lead'])
+        self.assertEqual(new['company'],'示例乙店')
+        self.assertEqual(new['phone'],'')
+        self.assertEqual(new['custom']['共用总机'],'02800000000')
+        self.assertEqual(new['tags'],['成都'])
+        self.assertEqual(new['owner'],self.a['id'])
+        self.assertEqual(new['permission'],'待确认')
+        self.assertEqual(new['sources'],['广告'])
+        self.assertEqual(self.read(old)['sources'],['展会'])
+        self.assertNotIn('reviews',crm.batch(dict(rows=rows),self.admin))
+        self.assertEqual(crm.items(u=self.admin)['total'],2)
+        with self.assertRaises(HTTPException):
+            crm.identity(new['id'],dict(version=new['version'],channel='短信',target='02800000000',
+                permission='待确认'),self.admin)
+
+    def test_ordinary_repeat_has_no_review_or_contact_side_effect(self):
+        row=dict(company='示例公司',city='成都',note='公司介绍',source='展会')
+        i=self.make(**row)
+        old=crm.detail(i,self.admin)
+        again=crm.batch(dict(rows=[row]),self.admin)
+        self.assertEqual(again,dict(added=0,skipped=1,ids=[]))
+        self.assertEqual(old,crm.detail(i,self.admin))
+        self.assertEqual(growth.listing(mode='review',u=self.admin)['items'],[])
 
     def test_repeated_sources_and_conflicts(self):
         i = self.make(self.a,name='陈',phone='＋８６（１３８） 0000-0000',source='社媒评论')

@@ -204,6 +204,7 @@ export function mountLeads(root, ctx) {
     '<span class="crm-total"></span></div><div>' +
     (admin ? btn('routing','分配设置','sliders-horizontal') : '') +
     btn('claim','领取客户','user-check','btn',true) +
+    '<button type="button" class="btn" data-growth-list="review">身份待核对</button>' +
     btn('import','表格与广告导入','file-up') + btn('export-all','导出全部','file-down') +
     btn('acquire','批量获客','user-search') + btn('create','新增客户','user-round-plus','btn primary') + '</div></div>' +
     '<form class="crm-filters"><label class="crm-search">' + ico('search') +
@@ -447,6 +448,7 @@ export function mountLeads(root, ctx) {
         await api('/leads/' + id, {method:'PUT',body:{...payload,version:r.version}})
       } else {
         const result = await api('/leads/batch', {method:'POST', body:{rows:[payload],owner:payload.owner}})
+        if (result.reviews?.length) return () => toast('资料已保存至「身份待核对」，请管理员核实后入库')
         if (!result.added) throw new Error('已存在相同的客户或联系方式，请在列表中搜索')
         id = result.ids[0]
       }

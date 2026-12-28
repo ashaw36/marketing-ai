@@ -16,6 +16,7 @@ from twilio.request_validator import RequestValidator
 import crm
 import crm_plus
 import nurture
+import nurture_twilio
 import security
 import store
 
@@ -200,6 +201,38 @@ class Nurture(unittest.TestCase):
         with store.db() as c:
             self.assertEqual(store.get(c,'leads',2)['permission'],'已拒绝')
             self.assertEqual(store.one(c,'SELECT count(*) n FROM events WHERE kind=?','短信已送达')['n'],1)
+
+    def test_mainland_number_sms_send_status_and_reply(self):
+        phone = crm_plus.normalize_phone('+86 138-0000-0000')
+        self.assertEqual(phone,'13800000000')
+        with store.db(True) as c:
+            c.execute("UPDATE crm_identities SET target=?", (phone,))
+            c.execute("UPDATE leads SET phone=? WHERE id=2", (phone,))
+        self.submit(True)
+        self.assertEqual(self.form['To'],'+8613800000000')
+        self.callback(self.status,{**self.form,'MessageStatus':'delivered'})
+        reply={**self.form,'MessageSid':'SM'+'d'*32,'From':self.form['To'],'To':self.form['From'],'Body':'stop'}
+        with store.db(True) as c:
+            self.assertEqual(store.one(c,'SELECT status FROM jobs')['status'],'delivered')
+            c.execute("UPDATE jobs SET sent_to=?", (self.form['To'],))  # pre-normalization history
+        self.callback(self.config['TWILIO_CALLBACK_BASE']+'/api/nurture/twilio',reply)
+        with store.db() as c:
+            self.assertEqual(store.get(c,'leads',2)['permission'],'已拒绝')
+
+    def test_mainland_voice_callback_and_unambiguous_targets(self):
+        for raw in ['13800000000','+8613800000000','0086 13800000000','8613800000000']:
+            self.assertEqual(nurture_twilio.destination(raw),'+8613800000000')
+        self.assertEqual(nurture_twilio.destination('+12025550102'),'+12025550102')
+        for raw in ['02800000000','+868613800000000','+86138000000','2025550102']:
+            with self.assertRaises(HTTPException):
+                nurture_twilio.validate(dict(sent_to=raw,body='测试'),dict(channel='短信'))
+        with store.db(True) as c:
+            c.execute("UPDATE crm_identities SET target='13800000000'")
+        self.submit(False)
+        self.assertEqual(self.form['To'],'+8613800000000')
+        self.callback(self.status, {**self.form,'CallStatus':'completed'})
+        with store.db() as c:
+            self.assertEqual(store.one(c,'SELECT status FROM jobs')['status'],'delivered')
 
     def test_signed_voice_handoff(self):
         self.submit(False)

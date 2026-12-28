@@ -32,6 +32,17 @@ def migrate(c):
         job INTEGER REFERENCES jobs(id) ON DELETE SET NULL)""")
     if 'writing' not in [r[1] for r in c.execute('PRAGMA table_info(growth_marks)')]:
         c.execute("ALTER TABLE growth_marks ADD COLUMN writing TEXT NOT NULL DEFAULT 'rules'")
+    if 'review' not in [r[1] for r in c.execute('PRAGMA table_info(growth_marks)')]:
+        c.execute("ALTER TABLE growth_marks ADD COLUMN review TEXT NOT NULL DEFAULT ''")
+        # Legacy records retained message text but not the grant proof. Surface
+        # them for identity review only. Never reconstruct consent from a phone.
+        c.execute("""INSERT INTO growth_marks(candidate,review)
+            SELECT r.id,'{"kind":"social"}' FROM prospect_candidates r
+            JOIN prospect_plans p ON p.id=r.plan JOIN leads l ON l.phone=json_extract(r.data,'$.phone')
+            WHERE r.imported=0 AND p.source='social' AND p.mode='own' AND r.lead IS NULL
+            AND l.phone!='' AND l.channel_id='' AND json_extract(r.data,'$.channel_id')!=''
+            AND json_extract(r.turns,'$[#-1].type') IN ('message','form')
+            ON CONFLICT(candidate) DO UPDATE SET review=excluded.review""")
     c.execute("""CREATE TABLE IF NOT EXISTS growth_records(
         lead INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
         restricted INTEGER NOT NULL DEFAULT 0, report TEXT NOT NULL DEFAULT '{}')""")
@@ -99,6 +110,8 @@ def link_candidate(c, r, new, u):
     p = get(c,'prospect_plans',r['plan'])
     mark = _mark(c,r['id'])
     customer = get(c,'leads',new)
+    if mark.get('review'):
+        c.execute("UPDATE growth_marks SET review='' WHERE candidate=?",(r['id'],))
     _merge_tags(c,customer,json.loads(mark.get('tags','[]')))
     if _restricted(c,r,p):
         _restrict_lead(c,new)
@@ -146,6 +159,167 @@ def _draft(text):
     return '您好，'+('关于您关心的'+focus+'，' if focus else '')+question+'您可以直接在这里回复，也可自愿留下电话或微信，方便后续沟通。'
 
 
+
+def _defer(c, i, info):
+    c.execute("""INSERT INTO growth_marks(candidate,review) VALUES(?,?)
+                 ON CONFLICT(candidate) DO UPDATE SET review=excluded.review""",(i,encode(info)))
+
+
+def defer_business(c,u,data,row,target,auto,pool):
+    """Store a conflicting spreadsheet row as an ordinary, owner-scoped opportunity."""
+    plan = one(c,"""SELECT id FROM prospect_plans WHERE owner=? AND source='local'
+                    AND platform='线索导入' AND kind='business'""",u['id'])
+    pid = plan['id'] if plan else c.execute("""INSERT INTO prospect_plans(owner,need,region,source,platform,kind,keywords,created)
+              VALUES(?,'核对客户身份','','local','线索导入','business','[]',?)""",(u['id'],now())).lastrowid
+    key = prospect.fingerprint([data[k] for k in crm.fields])
+    old = one(c,'SELECT id,imported FROM prospect_candidates WHERE plan=? AND identity=?',pid,key)
+    if old:
+        return None if old['imported'] else old['id']
+    turn = dict(key=key,text=data['note'],ref='',url='',keyword='',page=0,timestamp=now())
+    i = c.execute("""INSERT INTO prospect_candidates(plan,identity,data,turns,score,reason,blocked,updated)
+             VALUES(?,?,?,?,?,?,0,?)""",(pid,key,encode({k:data[k] for k in crm.fields}),encode([turn]),
+             data['score'],data['reason'],now())).lastrowid
+    profile = {k:row[k] for k in ('tags','group_name','custom') if k in row}
+    _defer(c,i,dict(kind='business',owner=target,auto=auto,pool=pool,profile=profile))
+    return i
+
+
+def _pending_inquiry(c, i, item):
+    info = dict(kind='social')
+    if item.get('can_store_contact') is True:
+        info['can_store_contact'] = True
+        if _valid_evidence(item):
+            info.update({k:item[k] for k in ('consent','consent_proof','consent_scope','consent_expires')})
+    _defer(c,i,info)
+
+
+def _social_match(c,p,data):
+    # A phone match alone cannot establish that the DM is from our original form.
+    if (p['mode']!='own' or p['source']!='social' or not data['channel_id']
+            or not re.fullmatch(r'\+?[0-9]{7,18}',data['phone'])):
+        return None
+    i = crm.find_duplicate(c,data)
+    if not i:
+        return None
+    customer = get(c,'leads',i)
+    if (customer['phone']!=data['phone'] or customer['channel_id'] or
+            customer['source']!=p['platform']+' · 留资表单' or
+            one(c,'SELECT 1 FROM crm_pool WHERE lead=?',i) or
+            one(c,'SELECT 1 FROM crm_identities WHERE lead=? AND channel=?',i,p['platform']) or
+            crm_plus.address_conflict(c,i,p['platform'],data['channel_id'])):
+        return None
+    form = one(c,"""SELECT 1 FROM prospect_candidates r JOIN prospect_plans p ON r.plan=p.id
+                    WHERE r.lead=? AND p.source='social' AND p.mode='own' AND p.platform=? AND p.target=?
+                    AND json_extract(r.data,'$.phone')=? AND json_extract(r.data,'$.channel_id')=''
+                    AND EXISTS(SELECT 1 FROM json_each(r.turns) WHERE json_extract(value,'$.type')='form')""",
+               i,p['platform'],p['target'],data['phone'])
+    return ('social',[i]) if form else None
+
+
+def _review_info(c,r,p,u,mark):
+    if r['imported'] or r['label']=='无效' or not mark.get('review'):
+        return None
+    info = json.loads(mark['review'])
+    social = info['kind']=='social'
+    result = dict(kind=info['kind'],matches=[],evidence=None)
+    if u['role']!='admin':
+        return result
+    data = json.loads(r['data'])
+    match = _social_match(c,p,data) if social else crm.business_conflict(c,data)
+    if not match:
+        return result
+    result['kind'],ids = match
+    for i in ids:
+        customer = get(c,'leads',i)
+        blocked = customer['permission']=='已拒绝' or crm_plus.invalid(c,i)
+        result['matches'].append(dict(id=i,version=customer['version'],name=customer['name'],
+            company=customer['company'],city=customer['city'],note=customer['note'],phone=customer['phone'],
+            source=customer['source'],blocked=blocked))
+        if (social and not blocked and not r['blocked'] and _valid_evidence(info)
+                and json.loads(r['turns'])[-1]['type'] in ('message','form')):
+            result['evidence'] = dict(proof=info['consent_proof'],scope=info['consent_scope'],expires=info['consent_expires'])
+    return result
+
+
+def _resolve_business(c,r,p,u,info,review,customer,action):
+    row = crm.sanitize(json.loads(r['data']))
+    if action=='merge':
+        new = customer['id']
+        crm.remember_source(c,new,row['source'])
+        if customer['permission']!='已拒绝':
+            crm.import_refusal(c,u,new,row)
+        c.execute("UPDATE leads SET version=version+1,updated=? WHERE id=?",(now(),new))
+    else:
+        profile = info.get('profile',{})
+        if review['kind']=='switchboard':
+            custom = profile.setdefault('custom',{})
+            if not isinstance(custom,dict) or '共用总机' in custom:
+                fail('请核对自定义字段中的共用总机')
+            # A shared contact is informational only, never a second live identity.
+            custom['共用总机'],row['phone'] = row['phone'],''
+        if crm.duplicate(c,row):
+            fail('其他身份已属于现有客户，请核实后处理',409)
+        new = crm.add(c,u,row,owner(c,u,info['owner']),auto=info['auto'])
+        crm_plus.profile(c,new,profile,get(c,'leads',new)['stage'])
+        if info['pool']:
+            crm_plus.offer(c,new,u)
+        else:
+            crm_plus.first_task(c,new,get(c,'leads',new)['owner'])
+    link_candidate(c,r,new,u)
+    event(c,new,u['name'],'核对商机',f"{row['source']} · {row['company']} · 商机 #{r['id']}\n"+row['note'])
+    return new
+
+
+@router.post('/review/{i}')
+def resolve_review(i:int,b:dict,u=Depends(current)):
+    admin(u)
+    action = choice(b.get('action'),('merge','separate'))
+    with db(True) as c:
+        r,p = _candidate(c,i,u,number(b.get('version')))
+        mark = _mark(c,i)
+        review = _review_info(c,r,p,u,mark)
+        selected = next((m for m in (review or {}).get('matches',[]) if m['id']==b.get('lead')),None)
+        if not selected or selected['version']!=b.get('lead_version'):
+            fail('客户或商机已变化，请刷新后核对',409)
+        info = json.loads(mark['review'])
+        new = selected['id']
+        customer = get(c,'leads',new)
+        if info['kind']=='social':
+            if action!='merge':
+                fail('同号私信只能确认关联，不能重复建档')
+            if b.get('grant') is True and not review['evidence']:
+                fail('缺少独立有效的渠道授权，请重新核实',409)
+            turns = json.loads(r['turns'])
+            data = json.loads(r['data'])
+            c.execute('UPDATE leads SET channel_id=?,version=version+1 WHERE id=?',(data['channel_id'],new))
+            for t in turns[:-1]:
+                token = _token(p,data,t)
+                if c.execute('INSERT OR IGNORE INTO growth_receipts VALUES(?,?)',(token,new)).rowcount:
+                    crm.incoming(c,new,p['platform'],'客户消息',t['text'] or p['platform'])
+            item = dict(info,type=turns[-1]['type'],consent=b.get('grant') is True and bool(review['evidence']))
+            sync_inquiry(c,p,i,item)
+            if get(c,'prospect_candidates',i)['lead']!=new:
+                fail('暂时无法关联，请核对原账号及客户归属',409)
+        else:
+            new = _resolve_business(c,r,p,u,info,review,customer,action)
+        c.execute('UPDATE prospect_candidates SET reviewer=? WHERE id=?',(u['id'],i))
+        log(c,u,'确认关联客户' if action=='merge' else '确认保留独立客户',f'商机 #{i} → 客户 #{new}')
+    return {'lead':new}
+
+
+def _valid_evidence(item):
+    expires = item.get('consent_expires')
+    proof, scope = item.get('consent_proof'), item.get('consent_scope')
+    return (item.get('consent') is True and type(expires) is int and now()<expires<=4102444800
+            and isinstance(proof,str) and 0<len(proof.strip())<=500
+            and isinstance(scope,str) and 0<len(scope.strip())<=160)
+
+
+def _token(p,data,turn,wechat=''):
+    return prospect.fingerprint([p['platform'],p['target'] if p['mode']=='own' else '',
+        data['channel_id'] or data['phone'] or wechat,turn['type'],turn['ref'],turn['text']])
+
+
 def _grant(c, u, p, customer, data, item):
     """Channel grants can only come from the linked first-party message/form feed."""
     if (p['mode']!='own' or item.get('type') not in ('message','form') or item.get('consent') is not True
@@ -153,12 +327,9 @@ def _grant(c, u, p, customer, data, item):
             or customer['channel_id']!=data['channel_id'] or customer['permission']=='已拒绝'
             or crm_plus.invalid(c,customer['id'])):
         return
-    expires = item.get('consent_expires')
-    proof, scope = item.get('consent_proof'), item.get('consent_scope')
-    if (type(expires) is not int or not now()<expires<=4102444800
-            or not isinstance(proof,str) or not 0<len(proof.strip())<=500
-            or not isinstance(scope,str) or not 0<len(scope.strip())<=160):
+    if not _valid_evidence(item):
         return
+    expires,proof,scope = item['consent_expires'],item['consent_proof'],item['consent_scope']
     if one(c,'SELECT 1 FROM crm_identities WHERE lead=? AND channel=?',customer['id'],p['platform']):
         return
     if crm_plus.address_conflict(c,customer['id'],p['platform'],data['channel_id']):
@@ -233,11 +404,15 @@ def sync_inquiry(c, p, row_id, item):
     if not raw['channel_id'] and not (direct and raw['phone']) and not wx_only:
         return
     raw['source'] = p['platform']+' · '+({'message':'私信','form':'留资表单'}.get(item.get('type'),'自有评论') if own else '社媒意向')
-    token = prospect.fingerprint([p['platform'],p['target'] if own else '',raw['channel_id'] or raw['phone'] or wechat,
-                                  turn['type'],turn['ref'],turn['text']])
+    token = _token(p,raw,turn,wechat)
     receipt = one(c,'SELECT lead FROM growth_receipts WHERE token=?',token)
     lookup = {**raw,'channel_id':wechat} if wx_only else raw
     i = r['lead'] or (receipt or {}).get('lead') or crm.find_duplicate(c,lookup)
+    if (direct and raw['channel_id'] and raw['phone'] and not r['imported']
+            and ((i and not _same_platform(c,get(c,'leads',i),p,raw)) or
+                 (not i and crm.duplicate(c,lookup)))):
+        _pending_inquiry(c,row_id,item)
+        return
     if wx_only:
         if not i and crm.duplicate(c,lookup):
             return
@@ -249,7 +424,11 @@ def sync_inquiry(c, p, row_id, item):
             raw['note']=(raw['note'][:5900]+'\n微信号 '+wechat).strip()
     if i:
         customer = get(c,'leads',i)
-        if not _same_platform(c,customer,p,raw):
+        # Updates to a linked, phone-only form still belong to it after the
+        # administrator associates the customer's later platform identity.
+        known_form = (direct and item.get('type')=='form' and r['lead']==i and not raw['channel_id']
+                      and raw['phone'] and raw['phone']==customer['phone'])
+        if not known_form and not _same_platform(c,customer,p,raw):
             return
         if u['role']!='admin' and customer['owner']!=u['id']:
             if r['blocked']:
@@ -331,6 +510,7 @@ def _linked(c, r, u):
 def listing(mode:str='all', page:int=1, q:str='', u=Depends(current)):
     filters = {'all':'(m.favorite=1 OR m.target=1 OR m.tags!="[]")',
                'favorite':'m.favorite=1','target':'m.target=1',
+               'review':"m.review!='' AND r.imported=0 AND r.label!='无效'",
                'map':"p.platform='高德地图' AND p.source='local'",
                'draft':"m.draft!='' AND m.job IS NULL AND r.blocked=0 AND r.label!='无效' AND l.permission!='已拒绝' AND coalesce(x.invalid_reason,'')=''"}
     scope,args = crm.visible(u,'p.')
@@ -383,6 +563,7 @@ def _read_record(c, kind, i, u):
         grant = one(c,"""SELECT scope,expires,bound_account FROM crm_identities WHERE lead=? AND channel=?
             AND target=? AND expires>? AND permission='已授权'""",customer['id'],p['platform'],data['channel_id'],now())
     return dict(data=data,score=r['score'],reason=r['reason'],version=r['version'],blocked=blocked,
+                review=_review_info(c,r,p,u,mark),
                 imported=r['imported'],label=r['label'],lead=customer and customer['id'],
                 lead_version=customer and customer['version'],kind=p['kind'],platform=p['platform'],
                 account=p['target'] if p['mode']=='own' else '',industry=p['industry'],need=p['need'],
@@ -435,12 +616,18 @@ def export(i:int, u=Depends(current)):
         return crm.csv_response([{**data,'score':r['score'],'reason':r['reason']}])
 
 
-def import_candidate(c,r,p,u,target,b,pool=False):
+def import_candidate(c,r,p,u,target,b,pool=False,pending=None):
     data = json.loads(r['data'])
     if p['kind']=='comments':
         data['note'] = '\n'.join(dict.fromkeys(t['text'] for t in json.loads(r['turns'])))[-6000:]
     row = crm.sanitize(data)
     row.update(score=r['score'],reason=r['reason'])
+    held = _mark(c,r['id']).get('review')
+    if held or (p['kind']=='business' and crm.business_conflict(c,row)):
+        if not held:
+            _defer(c,r['id'],dict(kind='business',owner=target,auto=u['role']=='admin' and not b.get('owner') and not pool,pool=pool))
+        if pending is not None:pending.append(r['id'])
+        return None
     if p['source']=='social':
         match = crm.find_duplicate(c,row)
         if match and not _same_platform(c,get(c,'leads',match),p,row):
@@ -473,7 +660,7 @@ def save(b:dict, u=Depends(current)):
     pool = b.get('pool') is True
     if pool:
         admin(u)
-    ids = []
+    ids, pending = [], []
     with db(True) as c:
         target = owner(c,u,b.get('owner'))
         for item in items:
@@ -482,12 +669,14 @@ def save(b:dict, u=Depends(current)):
                 continue
             if r['blocked'] or r['label']=='无效' or (p['kind']!='business' and r['label']!='有效'):
                 fail('请先核实商机并标注有效，拒联或无效的记录不可转入')
-            new = import_candidate(c,r,p,u,target,b,pool)
+            new = import_candidate(c,r,p,u,target,b,pool,pending)
             if not new:
                 continue
             ids.append(new)
         log(c,u,'复核商机并入池',len(ids))
-    return dict(added=len(ids),ids=ids,skipped=len(items)-len(ids))
+    result = dict(added=len(ids),ids=ids,skipped=len(items)-len(ids))
+    if pending:result['reviews']=pending
+    return result
 
 
 @router.post('/submit/{i}')

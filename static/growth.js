@@ -1,7 +1,7 @@
 // One dialog for the same actions from search results, CRM and saved lists.
 const localTime = ms => new Date(ms - new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16)
 const unix = value => Math.floor(new Date(value).getTime()/1000)
-const modes = {all:'全部标记',favorite:'我的收藏',target:'目标名单',map:'已查商家',draft:'私信草稿'}
+const modes = {all:'全部标记',favorite:'我的收藏',target:'目标名单',map:'已查商家',review:'身份待核对',draft:'私信草稿'}
 
 export async function openGrowth(root, entry, ctx) {
   const {api,go,toast,esc,fmt,user,users,accounts,config} = ctx
@@ -44,7 +44,7 @@ export async function openGrowth(root, entry, ctx) {
        <div><b>${esc(x.name)}</b> <span>${esc(x.platform)} · ${fmt(x.updated)}</span></div>
        <p>${esc(x.note||'暂无备注')}</p>
        <div class="row">${[x.favorite?'已收藏':'',x.target?'目标客户':'',x.imported?'已入池':'',x.blocked?'拒绝联系':'',...x.tags].filter(Boolean).map(t=>'<span class="tag">'+esc(t)+'</span>').join('')}</div>
-      </button>`).join('')||hint(mode==='draft'?'暂无待提交的私信。自有咨询和命中意向的社媒评论入池后会自动拟稿。':'暂无记录。可在商家或企业详情中收藏、打标签或加入目标名单。')}</div>
+      </button>`).join('')||hint(mode==='review'?'暂无待核对身份。':mode==='draft'?'暂无待提交的私信。自有咨询和命中意向的社媒评论入池后会自动拟稿。':'暂无记录。可在商家或企业详情中收藏、打标签或加入目标名单。')}</div>
       <div class="row between">${btn('prev','上一页',false,page<=1)}第 ${page} 页${btn('next','下一页',false,!result.more)}</div>`)
   }
   function analysis(r) {
@@ -55,6 +55,23 @@ export async function openGrowth(root, entry, ctx) {
       ${config.model?'<label class="gw-check"><input type="checkbox" name="model">使用已配置模型，提交遮盖联系方式后的备注、行业、意向分和产品资料</label>':hint('当前使用本地规则。配置模型后可选择 AI 深度分析。')}
       ${report.fields?`<div class="gw-analysis">${Object.entries(report.fields).map(([k,v])=>`<div><b>${esc(k)}</b><p>${esc(v)}</p></div>`).join('')}</div>
        ${hint((report.model?'模型分析':'本地规则')+' · '+fmt(report.created)+' · 已保存。实际需求、岗位和产品匹配需由销售核实。')}`:''}</section>`
+  }
+  function review(r) {
+    const pending=r.review
+    if(!pending)return ''
+    const social=pending.kind==='social'
+    const title=social?'手机号相同，平台身份待核对':pending.kind==='switchboard'?'不同企业共用电话，待核对':'同城同名企业，待核对'
+    const intro=social?'请对照原留资表单与本次私信。确认关联后会保留两次咨询，电话授权不会用于私信。':
+      '确认合并会保留来源和备注，原客户档案与授权不变。独立建档时，共用号码仅存为“共用总机”，不用于发送。'
+    const evidence=pending.evidence
+    const rows=pending.matches.map(m=>'<div class="gw-summary"><b>'+esc('#'+m.id+' · '+[m.company,m.name,m.city,m.phone,m.source].filter(Boolean).join(' · '))+
+      '</b><p>'+esc(m.note||'暂无备注')+'</p>'+(m.blocked?hint('原客户已拒联或无效，关联后继续禁止触达。'):'')+
+      btn('merge-'+m.id,social?'确认关联此客户':'合并至此客户',true)+'</div>').join('')
+    const grant=social&&evidence?'<label class="gw-check"><input type="checkbox" name="grant">核验并单独登记本次 '+esc(r.platform)+' 授权</label>'+
+      hint([r.account,evidence.scope,evidence.proof,'至 '+fmt(evidence.expires)].join(' · ')):
+      social?hint('本次没有可登记的有效授权，需在客户档案中单独登记。'):''
+    const noMatch=admin?'原始表单、账号或联系方式存在冲突，无法直接合并。请先核实客户档案。':'请管理员核对双方资料后处理。'
+    return '<section><h3>'+title+'</h3>'+hint(intro)+(rows?grant+rows+(!social?btn('separate','保留为独立客户'):''):hint(noMatch))+'</section>'
   }
   function draft(r) {
     if (!r.draft) return ''
@@ -85,11 +102,12 @@ export async function openGrowth(root, entry, ctx) {
      ${customer?btn('crm','客户档案 #'+r.lead):''}${candidate&&r.exportable&&r.can_edit?`<a class="btn sm" download href="/api/growth/export/${id}">导出资料</a>`:''}</div>
      <div class="gw-summary"><b>${esc([d.company&&d.name,d.city,d.phone,d.channel_id,d.wechat].filter(Boolean).join(' · '))}</b>
      <p>${esc(d.note||'暂无备注')}</p>${hint(r.reason)}</div>
+     ${review(r)}
      ${candidate&&r.can_edit?`<section><div class="row"><label class="gw-check"><input type="checkbox" name="favorite" ${r.favorite?'checked':''}>收藏</label>
        <label class="gw-check"><input type="checkbox" name="target" ${r.target?'checked':''}>加入目标名单</label>${btn('saved','查看名单')}</div>
        <div class="gw-search"><input aria-label="商机标签" name="tags" placeholder="客户标签，多个用逗号隔开" value="${esc(r.tags.join('，'))}">${btn('mark','保存标记')}</div>
        ${hint('入池时将标签追加到客户档案。移除档案标签需在客户档案中操作。'+(r.exportable?'':'当前记录不允许导出。'))}
-       ${!customer?(r.imported?hint('已处理，关联客户已删除或由其他成员负责。'):canImport?`<div class="row">${admin?`<select name="owner" aria-label="入库分配">${opt('','按默认规则分配')+memberOptions}</select>`:''}${btn('import','确认有效并导入 CRM',true)}</div>
+       ${!customer&&!r.review?(r.imported?hint('已处理，关联客户已删除或由其他成员负责。'):canImport?`<div class="row">${admin?`<select name="owner" aria-label="入库分配">${opt('','按默认规则分配')+memberOptions}</select>`:''}${btn('import','确认有效并导入 CRM',true)}</div>
        ${hint('入池后可分配、创建拜访或加入授权回访计划。')}`:hint('需先在商机列表标为有效。拒联和无效记录不可入池。')):''}</section>`:''}
       ${draft(r)}
       ${customer&&!r.blocked?`<section><h3>下一步</h3>
@@ -152,6 +170,16 @@ export async function openGrowth(root, entry, ctx) {
       toast('已提交回访计划 #'+r.id+'，等待审核')
       return jump('nurture')
     }
+    if(code.startsWith('merge-')||code==='separate'){
+      const separate=code==='separate'
+      const m=separate?data.review.matches[0]:data.review.matches.find(x=>x.id===Number(code.slice(6)))
+      const grant=!!field('grant')?.checked
+      const msg=separate?'确认独立建档？共用号码将仅保留为资料。':'确认与客户 #'+m.id+' 关联？'+(grant?'将同时登记上述渠道授权。':'不会新增任何联系授权。')
+      if(!m||!window.confirm(msg))return
+      await post('/growth/review/'+id,{action:separate?'separate':'merge',version:data.version,lead:m.id,lead_version:m.version,grant})
+      await detail(true);toast(separate?'已保留为独立客户':'已关联客户，原始来源已保留')
+      return
+    }
     if(code==='mark'){
       await post('/growth/mark/'+id,{version:data.version,tags:value('tags').split(/[,，、]/).map(t=>t.trim()).filter(Boolean),
         favorite:field('favorite').checked,target:field('target').checked})
@@ -159,7 +187,7 @@ export async function openGrowth(root, entry, ctx) {
     }
     if(code==='import'){
       const r=await post('/growth/import',{items:[{id,version:data.version}],owner:Number(value('owner'))||null})
-      await detail(true);toast(r.added?'已进入统一线索池':'已有相同线索，未重复入库。请核对客户归属。')
+      await detail(true);toast(r.reviews?.length?'已转入身份待核对，请管理员确认。':r.added?'已进入统一线索池':'已有相同线索，未重复入库。请核对客户归属。')
     }
     if(code==='analyze'){
       await post('/growth/analyze/'+kind+'/'+id,{version:data.version,product:value('product'),model:!!field('model')?.checked})

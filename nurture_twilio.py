@@ -10,6 +10,7 @@ from fastapi import APIRouter, Request, Response
 from twilio.request_validator import RequestValidator
 
 import crm
+from crm_plus import normalize_phone
 from store import clean, db, event, fail, log, now, one
 
 router = APIRouter()
@@ -42,11 +43,23 @@ def prepared(channel=None, account=None):
         return False
 
 
+def destination(value):
+    """CRM stores mainland mobiles without +86. Never guess other local prefixes."""
+    target = normalize_phone(value or '')
+    if re.fullmatch(r'1[3-9][0-9]{9}', target):
+        return '+86'+target
+    if PHONE.fullmatch(target) and not re.match(r'\+86(?:86)?1[3-9]', target):
+        return target
+    return ''
+
+
 def validate(j, a):
-    if not PHONE.fullmatch(j['sent_to']) or _env('FROM') == j['sent_to']:
-        fail('Twilio 目标需为带 + 和国家码的有效号码，且不能是主叫号码')
+    target = destination(j['sent_to'])
+    if not target or _env('FROM') == target:
+        fail('请填写 11 位中国大陆手机号或带 + 和国家码的国际号码，且不能是主叫号码')
     if j.get('video_id') or len(j['body'].encode('utf-16-le')) > (1000 if a['channel']=='AI 外呼' else 3200):
         fail('Twilio 仅支持纯文本，外呼最多 500 字，短信最多 1600 字')
+    return target
 
 
 def _url(kind, path):
@@ -76,10 +89,10 @@ def dispatch(j, a, payload):
         return None
     if not prepared(a['channel'], a):
         return 'failed','Twilio 服务未配置'
-    validate(j,a)
+    target = validate(j,a)
     path = secrets.token_hex(16)
     sms = a['channel']=='短信'
-    data = {'From': _env('FROM'), 'To': j['sent_to'], 'StatusCallback': _url('status', path)}
+    data = {'From': _env('FROM'), 'To': target, 'StatusCallback': _url('status', path)}
     if sms:
         data.update(Body=j['body'])
     else:
@@ -119,12 +132,18 @@ def _inbound(c, form):
     sid = form.get('MessageSid','')
     if not _valid_sid(True,sid) or form.get('To')!=_env('FROM') or not PHONE.fullmatch(form.get('From','')):
         fail('短信回执无效',403)
-    match = one(c,"""SELECT ci.lead FROM crm_identities ci JOIN jobs j ON j.lead=ci.lead AND j.sent_to=ci.target
+    # Match both the authorized address and the actual destination, including
+    # old +86 rows. A reply with multiple owners must not land on the last sender.
+    c.create_function('twilio_target', 1, destination, deterministic=True)
+    matches = c.execute("""SELECT DISTINCT ci.lead FROM crm_identities ci JOIN jobs j ON j.lead=ci.lead
               JOIN nurture_routes r ON r.job=j.id JOIN accounts a ON a.id=j.account AND a.channel=ci.channel
-              WHERE ci.channel='短信' AND ci.target=? AND a.remote_id='twilio:main' AND r.sid IS NOT NULL
-              ORDER BY r.created DESC LIMIT 1""",form['From'])
-    if not match:
+              WHERE ci.channel='短信' AND twilio_target(ci.target)=? AND twilio_target(j.sent_to)=?
+              AND a.remote_id='twilio:main' AND r.sid IS NOT NULL LIMIT 2""",(form['From'],form['From'])).fetchall()
+    if not matches:
         fail('无匹配客户',404)
+    if len(matches)!=1:
+        fail('号码对应多个客户，请人工核对',409)
+    match = matches[0]
     if _first(c,'reply:'+sid):
         body = clean(form.get('Body'),16000,True)
         if form.get('OptOutType')=='STOP' or body.upper() in ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT','REVOKE','OPTOUT'):
@@ -191,7 +210,7 @@ async def callback(request: Request, kind: str='sms', path: str=''):
             j = one(c,"""SELECT j.*,a.channel,r.sid,r.created created_at FROM nurture_routes r
                  JOIN jobs j ON j.id=r.job JOIN accounts a ON a.id=j.account
                  WHERE r.path=? AND j.tries>0 AND a.remote_id='twilio:main'""",path)
-            if not j or form.get('To')!=j['sent_to'] or form.get('From')!=_env('FROM'):
+            if not j or not PHONE.fullmatch(form.get('To','')) or form['To']!=destination(j['sent_to']) or form.get('From')!=_env('FROM'):
                 fail('外呼或短信号码不匹配',403)
             sms = j['channel']=='短信'
             sid = form.get('MessageSid' if sms else 'CallSid','')

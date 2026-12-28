@@ -104,7 +104,7 @@ def overview(u=Depends(current)):
         plans = allrows(c, """SELECT p.*, u.name creator,
           (SELECT count(*) FROM prospect_candidates WHERE plan=p.id) count
           FROM prospect_plans p JOIN users u ON u.id=p.owner WHERE
-          NOT (p.source='local' AND p.platform='高德地图' AND p.kind='business') AND ("""+scope+") ORDER BY p.id DESC", *args)
+          NOT (p.source='local' AND p.platform IN ('高德地图','线索导入') AND p.kind='business') AND ("""+scope+") ORDER BY p.id DESC", *args)
         return dict(plans=list(map(unpack, plans)), configured=configured(), quota=quota(c))
 
 
@@ -573,7 +573,7 @@ def review(i: int, b: dict, u=Depends(current)):
     if not isinstance(items, list) or not 1 <= len(items) <= 100:
         fail('请勾选要处理的商机')
     action = choice(b.get('action'), ['有效', '无效', '清除', '入库'])
-    added = []
+    added, pending = [], []
     with db(True) as c:
         p = fetch_plan(c, i, u)
         rejected = 0
@@ -600,7 +600,7 @@ def review(i: int, b: dict, u=Depends(current)):
                 fail('请先标注有效，拒绝联系的记录不可入库')
             if release.LEVEL >= 10:
                 import growth
-                new = growth.import_candidate(c,r,p,u,owner(c,u,b.get('owner')),b)
+                new = growth.import_candidate(c,r,p,u,owner(c,u,b.get('owner')),b,pending=pending)
                 if new:
                     added.append(new)
                 continue
@@ -622,7 +622,9 @@ def review(i: int, b: dict, u=Depends(current)):
                 c.execute('UPDATE prospect_candidates SET lead=?,imported=1,version=version+1 WHERE id=?', (new, r['id']))
                 added.append(new)
         log(c, u, '商机复核 · '+action, f'{i} / {len(items)}')
-    return dict(added=len(added), skipped=len(items)-len(added) if action == '入库' else rejected, ids=added)
+    result = dict(added=len(added), skipped=len(items)-len(added) if action == '入库' else rejected, ids=added)
+    if pending:result['reviews']=pending
+    return result
 
 
 def mask(text, customer):

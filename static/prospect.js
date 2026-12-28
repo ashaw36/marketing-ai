@@ -30,7 +30,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons,go,
  function frame(html){
   root.innerHTML=`<div class="row between"><div class="tabs-flow">${['商机检索','成交话术'].map(t=>button(t,t,t===tab?'on':'')).join('')}</div>
     ${tab==='商机检索'?`<div class="row"><button class="btn" data-growth-list="all">收藏与目标名单</button>
-    <button class="btn" data-growth-list="draft">私信草稿</button>${id?button('new','＋ 新建方案','btn primary'):''}</div>`:jump('knowledge','打开知识库','book-open-text')}</div>${html}`
+    <button class="btn" data-growth-list="review">身份待核对</button><button class="btn" data-growth-list="draft">私信草稿</button>${id?button('new','＋ 新建方案','btn primary'):''}</div>`:jump('knowledge','打开知识库','book-open-text')}</div>${html}`
   icons()
  }
  function reset(){
@@ -305,7 +305,7 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons,go,
    const items=data.items.filter(r=>selection.has(r.id)&&(a!=='入库'||(r.label==='有效'&&!r.blocked&&!r.imported))).map(({id,version})=>({id,version}))
    if(!items.length)throw new Error(a==='入库'?'请先勾选并标注有效商机':'请勾选商机')
    const result=await send(path+'/review',{items,action:a,owner:$('#prospect-owner')?.value})
-   toast(a==='入库'?'已入库 '+result.added+' 条，跳过重复 '+result.skipped+' 条':result.skipped?'已跳过拒绝联系的 '+result.skipped+' 条，其余标注已更新':'已更新标注')
+   toast(result.reviews?.length?'新增 '+result.added+' 条，另有 '+result.reviews.length+' 条身份待核对':a==='入库'?'已入库 '+result.added+' 条，跳过重复 '+result.skipped+' 条':result.skipped?'已跳过拒绝联系的 '+result.skipped+' 条，其余标注已更新':'已更新标注')
    if(a==='入库')selection.clear()
    if(mode)page=1
    return load()
