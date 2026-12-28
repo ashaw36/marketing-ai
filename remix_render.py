@@ -170,20 +170,22 @@ def _attach_audio(final,content,paths,metadata):
         args+=['-stream_loop','-1','-i',str(_asset_path(paths,anchor))]
         add_track(n,1.0,'anchor');n+=1
     elif content.get('original'):
-        selected=[]
-        for idx,scene in enumerate(content['scenes']):
-            if scene.get('has_audio') and metadata.get(scene['asset'],{}).get('audio'):
-                selected.append((idx,scene))
-        if selected:
+        audible={i for i,s in enumerate(content['scenes'])
+                 if s.get('has_audio') and metadata.get(s['asset'],{}).get('audio')}
+        if audible:
             labels=[]
-            for idx,scene in selected:
+            for idx,scene in enumerate(content['scenes']):
+                labels.append(f'[o{idx}]')
+                # Keep later source audio aligned with its shot across stills and silent video.
+                if idx not in audible:
+                    filters.append(f'anullsrc=r=44100:cl=stereo:d={scene["seconds"]}[o{idx}]')
+                    continue
                 args+=['-stream_loop','-1','-ss',str(scene.get('offset',0)),
                        '-i',str(_asset_path(paths,scene['asset']))]
                 filters.append(f'[{n}:a:0]asetpts=PTS-STARTPTS,atrim=duration={scene["seconds"]},'
                     'aformat=sample_rates=44100:channel_layouts=stereo,aresample=44100,'
                     'loudnorm=I=-20:TP=-3:LRA=11,apad=whole_dur='+str(scene['seconds'])+
                     ',atrim=duration='+str(scene['seconds'])+f'[o{idx}]')
-                labels.append(f'[o{idx}]')
                 n+=1
             filters.append(''.join(labels)+f'concat=n={len(labels)}:v=0:a=1[original]')
             tracks.append('[original]')

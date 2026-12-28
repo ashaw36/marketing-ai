@@ -134,9 +134,9 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
  }
  function order(){
   q('.ps-budget').hidden=f.budget.disabled=!commercial()
-  const photo=asset('face')?.media==='image'
+  const photo=!voiceOnly()&&asset('face')?.media==='image'
   q('[data-ps-photo]').hidden=!photo
-  q('[data-ps-price]').textContent=photo?'照片驱动 · 录音须短于 20 秒':'视频驱动 · ¥0.08 / 秒'
+  q('[data-ps-price]').textContent=voiceOnly()?'只用声音 · 不收口型视频生成费':photo?'照片驱动 · 录音须短于 20 秒':'视频驱动 · ¥0.08 / 秒'
   q('[data-ps="estimate"]').disabled=busy||(!choices.face&&!voiceOnly())||(mode==='render'&&options().layout!=='full'&&!choices.product)||!(mode==='drive'?choices.audio:choices.voice)||invalidItem()>=0
   q('[data-ps-total]').textContent=items.length+' 条合计上限 ¥'+(cents()*items.length/100).toFixed(2)
   const reason=blocker(),start=q('[data-start]')
@@ -152,14 +152,15 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   wrap.classList.toggle('ps-voice-only',voiceOnly())
   q('[data-ps-preview-note]').textContent=voiceOnly()?'仅使用已选授权音色，搭配产品实拍画面':'版式示意，实际效果以成片为准'
   wrap.style.setProperty('--accent',o.accent)
-  if(previewId!==choices.face){
-   previewId=choices.face
-   scene.innerHTML=!face?`<button type="button" data-ps="upload" data-id="face" class="ps-placeholder"><span>${icon('user-round-plus')}</span><b>上传形象模板</b><small>${mode==='pack'?'选择含原声的视频':'使用清晰的照片或视频'}</small></button>`:
+  const source=voiceOnly()?'product':'face'
+  if(previewId!==source+choices[source]){
+   previewId=source+choices[source]
+   scene.innerHTML=!face?`<button type="button" data-ps="upload" data-id="${source}" class="ps-placeholder"><span>${icon('user-round-plus')}</span><b>上传${tags[source]}</b><small>${mode==='pack'?'选择含原声的视频':'使用清晰的照片或视频'}</small></button>`:
     face.media==='video'?`<video preload="metadata" muted playsinline src="${fileUrl(face.id)}#t=0.1"></video>`:
     `<img src="${fileUrl(face.id)}" alt="${esc(face.name)}">`
    icons()
   }
-  const key=choices.product+'-'+choices.logo
+  const key=source+'-'+choices.product+'-'+choices.logo
   if(previewImages!==key){
    previewImages=key
    productPreview=false
@@ -167,7 +168,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
     `<video class="ps-${k}" muted playsinline preload="metadata" src="${fileUrl(choices[k])}#t=0.1"></video>`:
     `<img class="ps-${k}" alt="${tags[k]}" src="${fileUrl(choices[k])}">`).join('')
   }
-  q('[data-ps-cut]').hidden=!choices.product
+  q('[data-ps-cut]').hidden=voiceOnly()||!choices.product
   q('[data-ps="cut"]').textContent=productPreview?'查看口播画面':'查看产品画面'
   wrap.classList.toggle('ps-show-product',productPreview)
   const item=items[index]
@@ -218,7 +219,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
    chosen.innerHTML=r?`${k!=='voice'?button('preview','预览','play','s-link',r.id):''}<span>${esc(k==='voice'?(r.kind==='personal'?'本人定制':'商用授权'):mediaHint(r))} · ${expireDate(r)} 到期</span>`:''
    slot.hidden=!relevant().includes(k)
   }
-  const warnings=notes(asset('face'))
+  const warnings=voiceOnly()?'':notes(asset('face'))
   q('[data-ps-quality]').innerHTML=warnings?`素材提示　${warnings}`:''
   q('[data-ps-quality]').hidden=!warnings
   q('[data-ps-original]').hidden=mode!=='pack'
@@ -249,7 +250,8 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   q('[data-ps-worker]').textContent=mode==='pack'?'本机处理':data.worker?'':'制作服务未启动'
   q('[data-ps="mode"][data-id="render"]').disabled=data.provider==='selfhost'
   const help=q('[data-ps-mode-help]')
-  help.textContent=modeHelp[mode]+(commercial()?' 视频需长于 2 秒且不超过 119 秒，照片驱动录音需短于 20 秒。超长内容不会自动拆单。':'')+(!data.gpu?' 可在项目目录运行「配置数字人.cmd」配置已开通的百炼账号。':'')
+  help.textContent=voiceOnly()?'以授权音色朗读文案，本机合成产品画面。每条音频需超过 2 秒且不超过 119 秒，超长文案请分段。':
+   modeHelp[mode]+(commercial()?' 视频需长于 2 秒且不超过 119 秒，照片驱动录音需短于 20 秒。超长内容不会自动拆单。':'')+(!data.gpu?' 可在项目目录运行「配置数字人.cmd」配置已开通的百炼账号。':'')
   q('[data-ps-terms]').textContent=contexts[mode]+(commercial()?(data.storage==='private_oss'?' 使用企业私有 OSS 临时链接。':' 试用存储保留 48 小时。')+(mode==='render'?' 首次使用本人样本将创建云端音色，停用本地授权不会自动删除云端音色。':''):'')
   for(const el of all('[data-ps="mode"]'))el.setAttribute('aria-pressed',String(el.dataset.id===mode))
   order()
@@ -474,7 +476,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
    }:null)
  }
  function payload(){
-  return {face:Number(choices.face),mode,voice:mode==='render'?Number(choices.voice):null,audio:mode==='drive'?Number(choices.audio):null,
+  return {face:voiceOnly()?null:Number(choices.face),mode,voice:mode==='render'?Number(choices.voice):null,audio:mode==='drive'?Number(choices.audio):null,
           product:Number(choices.product)||null,logo:Number(choices.logo)||null,items:items.map(x=>({title:x.title.trim(),script:x.script.trim()})),options:options()}
  }
  async function estimate(){
@@ -647,7 +649,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
   if(el.name==='confirmed'){order();return}
   if(el.name!=='budget')clearConsent()
   else f.confirmed.checked=false
-  if(el.name==='layout'){selectSources();sync();return}
+  if(el.name==='layout'){selectSources();sync();capability();return}
   if(Object.hasOwn(choices,el.name)){
    choices[el.name]=el.value
    selectSources()

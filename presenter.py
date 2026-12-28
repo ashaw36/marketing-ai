@@ -309,7 +309,7 @@ def _prepare(c,b,u):
     assets,voice,expires=_resources(c,refs,u['id'])
     if not all(p.is_file() for p in assets.values()):fail('素材文件缺失')
     row=get(c,'presenter_files',refs['product'] if voice_only else refs['face'])
-    shape=row['media']
+    shape='voice' if voice_only else row['media']
     meta=json.loads(row['metadata'])
     if mode=='pack':
         if shape!='video' or not meta.get('audio'):fail('原片包装需要含音轨的视频')
@@ -327,9 +327,8 @@ def _prepare(c,b,u):
         if mode=='render' and len(script)>600:fail('百炼语音单条最多 600 字，请分段制作')
         price=0
         if mode!='pack' and service.config()[0]!='selfhost':
-            if not voice_only:
-                service.validate_length(shape,seconds)
-            price=service.pricing('voice' if voice_only else shape,seconds,script if mode=='render' else '',options['photo_resolution'])
+            service.validate_length(shape,seconds)
+            price=service.pricing(shape,seconds,script if mode=='render' else '',options['photo_resolution'])
         lines.append(dict(title=title,script=script,seconds=seconds,estimate=price))
     return refs,expires,mode,options,lines
 
@@ -506,8 +505,10 @@ def tick():
                 ref,estimated=service.submit(j,paths,voice,tmp,guard,save_voice)
                 with db(True) as c:
                     c.execute('UPDATE presenter_jobs SET remote=?,estimate=? WHERE id=?',(ref,estimated,i))
-                    c.execute("""UPDATE presenter_jobs SET state='rendering',progress=55,message='已受理，等待口型渲染',
-                        due=? WHERE id=? AND state='submitting'""",(now()+15,i))
+                    local_voice=ref.startswith('localv_')
+                    c.execute("""UPDATE presenter_jobs SET state='rendering',progress=55,message=?,
+                        due=? WHERE id=? AND state='submitting'""",('语音已生成，等待合成产品画面' if local_voice else '已受理，等待口型渲染',
+                        now() if local_voice else now()+15,i))
                 return True
             if polling:
                 source=tmp/('render.wav' if j['remote'].startswith('localv_') else 'render.mp4')

@@ -220,7 +220,7 @@ def render(b:dict,u=Depends(current)):
     ids=[number(x.get('day')) for x in items if isinstance(x,dict)]
     if len(ids)!=len(items) or len(set(ids))!=len(ids):fail('选题编号重复或无效。')
     throttle(('planner-render',u['id']),10,60)
-    entries=[]
+    requests=[]
     with db() as c:
         active=one(c,"SELECT count(*) n FROM creative_days WHERE work='rendering'")['n']
         if active+len(ids)>10:fail('制作队列最多 10 条，请分批。',429)
@@ -234,9 +234,19 @@ def render(b:dict,u=Depends(current)):
             music=number(b['music']) if b.get('music') else None
             if music and remix.assets(c,u,[music])[0]['kind']!='audio':fail('背景音乐必须是本人上传的音频素材。')
             mode=choice(modes.get(str(did),'semantic'),mode_choices())
-            result=remix.plan(dict(assets=[a['id'] for a in chosen],music=music,title=d['topic'],script=d['script'],seconds=3,mode=mode,count=1,original=True),u)
-            if len(result.get('plans',[]))!=1:fail('此日历操作一次制作一个视频。')
-            entries.append((d,result['plans'][0]))
+            audible={a['id'] for a in chosen if a['kind']=='video' and a['metadata'].get('audio') is True}
+            requests.append((d,dict(assets=[a['id'] for a in chosen],music=music,title=d['topic'],script=d['script'],
+                                    seconds=3,mode=mode,count=1,original=bool(audible)),audible))
+    # Analysis can write its cache. Finish the read transaction before planning.
+    entries=[]
+    for d,request,audible in requests:
+        result=remix.plan(request,u)
+        if len(result.get('plans',[]))!=1:fail('此日历操作一次制作一个视频。')
+        planned=result['plans'][0]
+        content=planned['content']
+        # A mixed library can yield a storyboard with only stills or silent shots.
+        content['original']=any(s['asset'] in audible for s in content['scenes'])
+        entries.append((d,planned))
     created=[]
     with db(True) as c:
         for d,planned in entries:

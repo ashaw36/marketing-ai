@@ -225,9 +225,8 @@ def submit(job,assets,voice,folder,guard,save_voice):
     private = name=='bailian' and oss.enabled()
     if private:oss.validate()
     voice_only=job['options'].get('layout')=='voice'
-    shape='image' if voice_only else job['media']
+    shape='voice' if voice_only else job['media']
     wav=folder/'drive.wav'
-    model='videoretalk' if shape=='video' else 'wan2.2-s2v'
     with httpx.Client(timeout=httpx.Timeout(150,connect=12),trust_env=False,follow_redirects=False) as client:
         if job['mode']=='drive':
             seconds=media.audio(assets['audio'],wav)
@@ -262,7 +261,7 @@ def submit(job,assets,voice,folder,guard,save_voice):
             seconds=media.audio(folder/'speech.wav',wav)
         if name=='bailian':
             validate_length(shape,seconds)
-            price=pricing('voice' if voice_only else shape,seconds,
+            price=pricing(shape,seconds,
                            job['script'] if job['mode']=='render' else '',job['options']['photo_resolution'])
             if price>job['budget']:
                 raise ValueError(f'按实际录音估算 ¥{price/100:.2f} 超出预算，未提交视频。已完成的语音环节可能计费')
@@ -289,6 +288,7 @@ def submit(job,assets,voice,folder,guard,save_voice):
                 except (KeyError,httpx.HTTPError):raise Uncertain from None
             price=0
         elif name=='bailian':
+            model='videoretalk' if shape=='video' else 'wan2.2-s2v'
             def upload(path):
                 if private:return oss.upload(path,expires=job['expires'])
                 return _upload(client,auth,model,path)

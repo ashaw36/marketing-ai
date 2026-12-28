@@ -138,11 +138,12 @@ def run(page,url):
                 'metadata':{'height':512,'width':512,'warnings':[]},'proof':'临时验收','expires':expires}
         recording={**sample,'id':5,'kind':'audio','name':'录音占位','media':'audio','metadata':{'duration':12}}
         reference={**recording,'id':6,'kind':'reference'}
+        product={**sample,'id':7,'kind':'product','name':'测试产品图'}
         state={'provider':'bailian','provider_name':'模拟数字人服务','gpu':True,'worker':True,
-               'files':[sample,recording,reference],'voices':[],'jobs':[],'presets':[{'name':'测试音色','id':'sample_voice'}]}
+               'files':[sample,recording,reference,product],'voices':[],'jobs':[],'presets':[{'name':'测试音色','id':'sample_voice'}]}
         def respond(route):
             path=route.request.url.removeprefix(url+'/api/presenter')
-            if path=='/files/1':
+            if path in ('/files/1','/files/7'):
                 return route.fulfill(content_type='image/png',body=graphic())
             if not path:
                 return route.fulfill(json=state)
@@ -203,11 +204,26 @@ def run(page,url):
         click('item','0')
         expect(el('#ps-form [name=title]')).to_have_value('第一篇')
         el('.ps-work [name=photo_resolution]').select_option('720P')
-        # This fixture has a portrait and audio but no product footage.
         layout=el('#ps-form [name=layout]')
         layout.select_option('insert')
         expect(el('[data-ps=estimate]')).to_be_disabled()
+        layout.select_option('voice')
+        expect(el('[data-ps-photo]')).not_to_be_visible()
+        expect(el('[data-ps-price]')).to_contain_text('只用声音')
+        expect(el('[data-ps-mode-help]')).to_contain_text('119 秒')
+        expect(el('.ps-scene [data-ps=upload]')).to_have_attribute('data-id','product')
+        click('options')
+        el('#ps-product').select_option('7')
+        expect(el('.ps-scene img')).to_have_attribute('src','/api/presenter/files/7')
+        expect(el('[data-ps-cut]')).not_to_be_visible()
+        click('estimate')
+        expect(el('[data-ps-estimate]')).to_contain_text('5.00')
+        quote=next(b for p,b in events if p=='/estimate')
+        assert quote['face'] is None and quote['product']==7 and quote['options']['layout']=='voice'
+        el('#ps-product').select_option('')
         layout.select_option('full')
+        expect(el('.ps-scene img')).to_have_attribute('src','/api/presenter/files/1')
+        expect(el('[data-ps-photo]')).to_be_visible()
         expect(el('[data-ps=estimate]')).to_be_enabled()
         el('.ps-work [name=confirmed]').check()
         expect(el('[data-start]')).to_be_disabled()

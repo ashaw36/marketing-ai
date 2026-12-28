@@ -1,6 +1,7 @@
 """Offline content planning, reference safety and reviewed delivery tests."""
 from datetime import date, timedelta
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from PIL import Image
 from io import BytesIO
 
 import avatars, delivery, documents, knowledge_policy, planner, planner_content, planner_references, projects, remix, store
-import intelligence
+import intelligence, presenter_media as media
 
 
 class PlannerTests(unittest.TestCase):
@@ -107,21 +108,15 @@ class PlannerTests(unittest.TestCase):
     def test_render_queue_has_limit_owner_checks_and_no_readiness_flag_dependency(self):
         days=self.plan['days'][:2]
         for d in days:self.script(d['id'])
-        made=[]
-        def enqueue(c,plans,u):
-            ids=[]
-            for entry in plans:
-                vid=c.execute("INSERT INTO videos(title,script,status,author,created) VALUES(?,?,'waiting',?,?)",
-                    (entry['title'],'script',u['id'],store.now())).lastrowid
-                made.append(vid);ids.append(vid)
-            return {'videos':ids,'projects':[0]*len(ids)}
-        planned={'title':'自有原创视频','content':{'remix':True}}
-        with patch.object(remix,'plan',return_value={'plans':[planned]}),patch.object(remix,'enqueue',side_effect=enqueue):
-            out=self.request('planner/render',dict(items=[{'day':d['id']} for d in days],
-                assets={str(d['id']):[self.asset] for d in days},confirmed=True))
+        out=self.request('planner/render',dict(items=[{'day':d['id']} for d in days],
+            assets={str(d['id']):[self.asset] for d in days},confirmed=True))
         self.assertEqual(len(out['items']),2)
         with store.db() as c:
             self.assertEqual(store.one(c,'SELECT count(*) n FROM creative_days WHERE work=\'rendering\'')['n'],2)
+            for item in out['items']:
+                recipe=json.loads(store.one(c,'SELECT content FROM project_exports WHERE video=?',item['video'])['content'])
+                self.assertFalse(recipe['original'])
+                self.assertTrue(all(s['asset']==self.asset and not s['has_audio'] for s in recipe['scenes']))
         self.user=self.other
         foreign=self.image('another-person')
         self.user=dict(id=1,name='owner',role='admin')
@@ -132,6 +127,57 @@ class PlannerTests(unittest.TestCase):
         self.request('planner/render',dict(items=[{'day':other_day['id']}],assets=[self.asset],confirmed=True),status=403)
         self.user=dict(id=1,name='owner',role='admin')
         self.request('planner/render',dict(items=[{'day':d['id']} for d in self.plan['days'][:11]],assets=[self.asset],confirmed=True),status=400)
+
+    def test_calendar_audio_follows_actual_shots_and_keeps_silent_gaps(self):
+        def video(name,sound):
+            path=self.root/(name+'.mp4')
+            track=['-f','lavfi','-i','sine=frequency=440:duration=4','-c:a','aac'] if sound else ['-an']
+            media.ffmpeg('-f','lavfi','-i','color=c=blue:s=360x640:d=4',*track,'-c:v','libx264',path)
+            r=self.client.post('projects/assets',files={'file':(path.name,path.read_bytes(),'video/mp4')},
+                               data={'authorized':'true'})
+            self.assertEqual(r.status_code,200,r.text[:200])
+            return r.json()['id']
+        silent=video('门店实景',False)
+        audio=video('咖啡烘焙',True)
+        # The fourth plan has a voiced candidate, but only the still matches its single line.
+        samples=[('产品画面',[self.asset],False),('门店实景',[silent],False),
+                 ('产品画面\n门店实景\n咖啡烘焙',[self.asset,silent,audio],True),
+                 ('产品画面',[self.asset,audio],False),('咖啡烘焙',[audio],True)]
+        days=[d['id'] for d in self.plan['days'][:len(samples)]]
+        for day,(text,_,_) in zip(days,samples):
+            self.request(f'planner/{day}/save',dict(topic=f'样片{day}',script=text))
+        out=self.request('planner/render',dict(items=[{'day':day} for day in days],confirmed=True,
+            assets={str(day):sample[1] for day,sample in zip(days,samples)},modes={str(day):'custom' for day in days}))
+        self.assertEqual(len(out['items']),len(samples))
+        for index,(item,(_,assets,audible)) in enumerate(zip(out['items'],samples)):
+            with store.db() as c:
+                recipe=json.loads(store.one(c,'SELECT content FROM project_exports WHERE video=?',item['video'])['content'])
+            self.assertEqual(recipe['original'],audible)
+            self.assertEqual([s['asset'] for s in recipe['scenes']],assets[:1] if index==3 else assets)
+            self.assertTrue(projects.tick())
+            self.assertTrue(planner.tick())
+            with store.db() as c:
+                day=store.get(c,'creative_days',item['day'])
+            self.assertEqual(day['work'],'review',day['error'])
+            path=self.root/'videos'/f"{item['video']}.mp4"
+            self.assertEqual(projects._inspect(path)['audio'],audible)
+            if index==2:
+                def peak(start):
+                    pcm=media.ffmpeg('-ss',start,'-i',path,'-t','1','-ac','1','-f','s16le','pipe:1',capture=True)
+                    return max(map(abs,memoryview(pcm).cast('h')))
+                self.assertLess(peak(1),30)
+                self.assertLess(peak(4),30)
+                self.assertGreater(peak(7),300)
+
+    def test_calendar_silent_images_still_require_anchor_or_beat_music(self):
+        day=self.plan['days'][0]['id']
+        self.script(day)
+        for mode in ('presenter','avatar','beat'):
+            self.request('planner/render',dict(items=[{'day':day}],assets=[self.asset],
+                modes={str(day):mode},confirmed=True),status=400)
+        with store.db() as c:
+            self.assertEqual(store.get(c,'creative_days',day)['work'],'planned')
+            self.assertFalse(store.one(c,'SELECT video FROM project_exports'))
 
     def test_manual_review_and_matrix_delivery_deduplicate_per_account(self):
         day=self.plan['days'][0]

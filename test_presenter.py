@@ -18,6 +18,7 @@ from PIL import Image
 import avatars, configure_presenter, delivery, maintenance, presenter as p
 import presenter_provider as svc
 import presenter_media as media
+import projects
 import store
 
 
@@ -239,18 +240,54 @@ class Presenter(unittest.TestCase):
             self.assertEqual(self.current()['remote'],'private-1')
 
     def test_voice_only_skips_lip_sync_video_api(self):
-        self.mock(self.provider)
+        speech=self.tmp/'speech.wav'
+        media.ffmpeg('-f','lavfi','-i','sine=frequency=450:duration=25','-ar','24000',speech)
+        def provider(request):
+            if request.url.path=='/clip':
+                return httpx.Response(200,content=speech.read_bytes())
+            return self.provider(request)
+        self.mock(provider)
         product=self.upload('product','product.mp4',self.sample.read_bytes())
-        body={**self.data,'face':None,'product':product,'options':{'layout':'voice'}}
-        self.assertEqual(p.estimate(body,self.u)['count'],1)
+        script='企业采购请提前预约。'*10
+        body={**self.data,'face':None,'product':product,'options':{'layout':'voice'},
+              'items':[dict(title='产品实拍',script=script)]}
+        estimate=p.estimate(body,self.u)
+        self.assertEqual((estimate['seconds'],estimate['total_fen']),(25,2))
+        with self.assertRaises(HTTPException):p.queue({**body,'budget':1},self.u)
+        self.assertFalse(self.calls)
+        body['budget']=2
         p.queue(body,self.u)
         self.assertTrue(p.tick())
         self.assertTrue(self.current()['remote'].startswith('localv_'),self.current())
-        self.assertFalse(any(path.endswith('/video-synthesis') for path in self.calls))
-        self.immediate()
+        self.assertEqual(self.current()['estimate'],2)
+        self.assertEqual(self.calls,['/api/v1'+svc.TTS])
+        self.assertTrue(p.tick())
         self.assertEqual(self.current()['state'],'verify',self.current())
-        self.assertTrue((self.root/'videos/1.mp4').is_file())
+        output=projects._inspect(self.root/'videos/1.mp4')
+        self.assertTrue(output['audio'])
+        self.assertAlmostEqual(output['duration'],25,delta=.25)
         self.assertFalse(list(self.root.glob('presenter-*')))
+
+    def test_voice_only_uses_audio_duration_limits_even_for_image_products(self):
+        self.mock(self.provider)
+        image=BytesIO()
+        Image.new('RGB',(600,700),'white').save(image,format='PNG')
+        product=self.upload('product','product.png',image.getvalue())
+        photo=self.upload('face','face.png',image.getvalue())
+        def inputs(seconds):
+            return {**self.data,'face':None,'product':product,'options':{'layout':'voice'},
+                    'items':[dict(title='产品静图',script='测试文稿'*seconds)]}
+        for seconds in (19,20,25,119):
+            self.assertEqual(p.estimate(inputs(seconds),self.u)['seconds'],seconds)
+            svc.validate_length('voice',seconds)
+        for op in (p.estimate,p.queue):
+            with self.assertRaisesRegex(ValueError,'119'):op(inputs(120),self.u)
+            with self.assertRaisesRegex(ValueError,'照片驱动'):
+                op({**inputs(20),'face':photo,'options':{'layout':'full'}},self.u)
+        with self.assertRaises(ValueError):svc.validate_length('voice',2)
+        with self.assertRaises(ValueError):svc.validate_length('voice',120)
+        self.assertFalse(self.calls)
+        self.assertFalse(p.index(self.u)['jobs'])
 
     def test_real_audio_duration_stops_video_before_charging(self):
         self.mock(self.provider)
