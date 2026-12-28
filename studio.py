@@ -68,24 +68,34 @@ def generate(b:dict,u=Depends(current)):
     prompt=clean(b.get('prompt'),10000,True)
     opts=b.get('options',{})
     if not isinstance(opts,dict):fail('生成选项格式错误')
+    library=clean(opts.get('library'),32) if kind=='knowledge' else ''
     with db() as c:
-        docs=[]
-        if kind=='knowledge':
-            docs=documents.visible(c,u)
-        elif kind in ('sales','campaign','content','geo'):
-            allowed=['公开客服','公开营销']
-            if kind=='sales':allowed+=['产品','服务','常见问题','话术']
-            docs=documents.visible(c,u if kind=='sales' else None,allowed)
+        if documents.blocked(c,prompt):return documents.restricted()
+        docs=documents.for_usage(c,u,kind,library=library)
         if kind=='sales':
             import sales_assist
+            original_prompt,original_opts=prompt,opts
             prompt,docs,opts = sales_assist.prepare_sales(c,u,prompt,docs,opts)
+            lead_id=original_opts.get('lead_id')
+            if lead_id is not None:agent_id=sales_assist.assigned(c,lead_id)
+        inputs=[prompt]+[v for k,v in opts.items() if k in ('product','tone','agent','goal','platform') and isinstance(v,str)]
+        if documents.blocked(c,*inputs):return documents.restricted()
     if not model_slots.acquire(False):fail('生成队列已满，请稍后再试',429)
     try:answer=intelligence.generate(kind,prompt,docs,opts)
     finally:model_slots.release()
     with db(True) as c:
+        if documents.blocked(c,*inputs,answer.get('text','')):return documents.restricted()
+        member=get(c,'users',u['id'])
+        if not member['active'] or member['role']!=u['role']:fail('账号权限已变更',403)
+        if kind=='sales' and lead_id is not None:
+            refreshed=sales_assist.prepare_sales(c,u,original_prompt,documents.for_usage(c,u,kind),original_opts)
+            if agent_id!=sales_assist.assigned(c,lead_id) or refreshed!=(prompt,docs,opts):
+                fail('客户、销售员工或知识范围已变化，请重新生成。',409)
+        if not documents.references_current(c,docs,answer,u,kind):
+            fail('引用资料或权限已变化，请重新提问',409)
         log(c,u,'生成 '+kind,answer['model'])
         if kind=='knowledge' and not answer.get('sources'):documents.gap(c,u,prompt)
-    return answer
+    return {**answer,'blocked':False}
 
 @router.get('/drafts')
 def drafts(u=Depends(current)):

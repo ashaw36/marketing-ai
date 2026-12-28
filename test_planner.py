@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from io import BytesIO
 
-import avatars, delivery, planner, planner_content, planner_references, projects, remix, store
+import avatars, delivery, documents, knowledge_policy, planner, planner_content, planner_references, projects, remix, store
 import intelligence
 
 
@@ -24,6 +24,7 @@ class PlannerTests(unittest.TestCase):
         with store.db(True) as c:
             c.executescript(store.SCHEMA)
             projects.migrate(c);remix.migrate(c);avatars.migrate(c);planner.migrate(c)
+            documents.migrate(c);knowledge_policy.migrate(c)
             c.execute("INSERT INTO users(name,password,role) VALUES('owner','','admin'),('other','','admin'),('sales','','sales')")
             c.executemany('INSERT INTO accounts(channel,name,remote_id) VALUES(?,?,?)',[
                 ('抖音','品牌主账号','dy-1'),('小红书','品牌笔记号','xhs-1'),('视频号','企业视频号','wx-1')])

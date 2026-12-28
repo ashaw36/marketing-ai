@@ -8,3 +8,7 @@
 .jw-documents article{overflow-wrap:anywhere}
 .jw-documents input,.jw-documents select{width:100%;min-width:0}
 .jw-documents .doc-list{max-height:620px;overflow:auto}
+.jw-documents .doc-filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,24%);gap:10px}
+.jw-documents :is(.tag,.doc-revs button){white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.jw-documents select:disabled{background:#edf3f0;color:#4f6661;opacity:1}
+@media(max-width:600px){.jw-documents .doc-filters{grid-template-columns:minmax(0,1fr)}}

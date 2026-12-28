@@ -1,6 +1,6 @@
 """Cumulative, explicit schema for local releases. Safe to import during offline restores."""
-LEVEL = 10
-VERSION = '0.7.0'
+LEVEL = 11
+VERSION = '0.7.1'
 MODULES = {
     3: ('prospect',),
     4: ('projects','publishing'),
@@ -10,6 +10,7 @@ MODULES = {
     8: ('remix','planner'),
     9: ('browser_publish',),
     10: ('growth',),
+    11: ('knowledge_policy',),
 }
 TABLES = {
     3: 'prospect_plans prospect_candidates prospect_plays prospect_queries',
@@ -20,6 +21,7 @@ TABLES = {
     8: 'remix_analysis remix_items creative_plans creative_days creative_references creative_deliveries',
     9: 'browser_publish_profiles browser_publish_runs browser_publish_steps',
     10: 'crm_lifecycle crm_sources growth_marks growth_records growth_receipts',
+    11: 'doc_libraries doc_library_history',
 }
 
 

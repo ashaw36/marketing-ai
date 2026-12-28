@@ -49,9 +49,10 @@ with zipfile.ZipFile(dest) as z, tempfile.TemporaryDirectory() as d:
    assert session is not None and session.ok, ('session unavailable',p.poll())
    assert session.json()['setup']
    assert requests.get(u+'/static/app.js').ok
-   assert all(requests.get(u+'/static/'+f,timeout=5).ok for f in ('growth.js','growth.css','presenter.js','presenter.css','features.js','documents.js','prospect.js','geo.js','projects.js','publishing.js','nurture.js','services.js','avatars.js','queue.js','wecom.js','contacts.js','ops.js','sales_assist.js'))
+   assert all(requests.get(u+'/static/'+f,timeout=5).ok for f in ('growth.js','growth.css','presenter.js','presenter.css','features.js','knowledge.js','knowledge.css','documents.css','documents.js','prospect.js','geo.js','projects.js','publishing.js','nurture.js','services.js','avatars.js','queue.js','wecom.js','contacts.js','ops.js','sales_assist.js'))
    assert requests.get(u+'/health').json()['version']==version
    assert requests.get(u+'/api/documents').status_code==401
+   assert requests.get(u+'/api/documents/libraries').status_code==401
    assert (base/'ops/Read-Image.ps1').exists() and (base/'models/asr/model.int8.onnx').stat().st_size==238429929
    assert (base/f'docs/v{version}一次性验收.md').exists() and (base/'docs/开发进度.md').exists()
    assert (base/'docs/数字人快速上手.md').exists() and (base/'配置数字人.cmd').exists()

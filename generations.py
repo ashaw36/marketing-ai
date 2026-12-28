@@ -8,6 +8,7 @@ import threading
 import time
 from fastapi import APIRouter, Depends
 import intelligence
+import documents
 import local_model
 from security import current, throttle
 from store import BASE, allrows, choice, clean, db, fail, log, now, number, one
@@ -40,6 +41,7 @@ def destination():
 
 
 def insert(c, u, kind, prompt, opts):
+    if documents.blocked(c,prompt,*json.loads(opts).values()):fail(documents.RESTRICTED)
     count = one(c, f"SELECT count(*) n,sum(author=?) mine FROM generations WHERE status IN {ACTIVE}",u['id'])
     if count['n']>=32 or (count['mine'] or 0)>=6:
         fail('生成队列已满，请稍后再试。',429)
@@ -122,9 +124,10 @@ def run_task(row,stop):
     if not active(i):
         raise RuntimeError('任务已取消或成员已停用。')
     with db() as c:
-        import documents
-        docs = [] if row['kind']=='benchmark' else documents.visible(c)
-    args = (row['kind'],row['prompt'],docs,json.loads(row['opts']))
+        opts = json.loads(row['opts'])
+        if documents.blocked(c,row['prompt'],*opts.values()):raise RuntimeError(documents.RESTRICTED)
+        row['documents'] = documents.for_usage(c,None,row['kind'])
+    args = (row['kind'],row['prompt'],row['documents'],opts)
     if row['destination']=='rules':
         return json.dumps(intelligence.generate(*args),ensure_ascii=False)
     data = json.dumps(args,ensure_ascii=False).encode()
@@ -184,6 +187,12 @@ def tick(stop):
         logging.error('Content job failed: %s',type(exc).__name__)
         msg = '生成失败，请检查模型配置并重试。'
     with db(True) as c:
+        if result:
+            answer = json.loads(result)
+            if documents.blocked(c,row['prompt'],*json.loads(row['opts']).values(),answer.get('text','')):
+                result,msg = None,documents.RESTRICTED
+            elif not documents.references_current(c,row.get('documents',[]),answer,None,row['kind']):
+                result,msg = None,'引用资料已变化，请重新生成。'
         c.execute("""UPDATE generations SET result=?,error=?,status=?,updated=?
                      WHERE id=? AND status='running'""",
                   (result,msg,'failed' if msg else 'done',now(),row['id']))

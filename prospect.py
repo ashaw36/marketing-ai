@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 import acquisition
 import crm
 import crm_plus
+import documents
 import prospect_signals as signals
 import release
 from security import current, throttle
@@ -115,7 +116,16 @@ def suggest(b: dict, u=Depends(current)):
     use_model = b.get('use_model') is True
     if use_model:
         throttle(('prospect-plan', u['id']), 10, 60)
-    return signals.suggest(txt, region, clean(b.get('industry'), 80), kind, use_model)
+    industry = clean(b.get('industry'), 80)
+    if release.LEVEL>=11:
+        with db() as c:
+            if documents.blocked(c,txt,region,industry):fail(documents.RESTRICTED)
+    result = signals.suggest(txt,region,industry,kind,use_model)
+    if release.LEVEL>=11:
+        with db() as c:
+            values = [s for v in result.values() for s in (v if isinstance(v,list) else [v]) if isinstance(s,str)]
+            if documents.blocked(c,txt,region,industry,*values):fail(documents.RESTRICTED)
+    return result
 
 
 def social_target(mode, value):

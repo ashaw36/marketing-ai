@@ -79,7 +79,7 @@ export function salesAgents(root, ctx) {
   let state, chosen, editing = false, writing = false
   const find = selector => root.querySelector(selector)
   const fail = e => { if (root.isConnected) toast(e.message, 'error') }
-  const visibility = a => a.docs.filter(id => state.docs.some(d => d.id===id && d.category==='公开客服' && d.scope==='team')).length
+  const visibility = a => a.docs.filter(id => state.byId.get(id)?.site_available).length
   const selectAgent = id => {
     if (writing || (editing && !confirm('放弃未保存的员工修改？'))) return
     editing = false
@@ -87,9 +87,13 @@ export function salesAgents(root, ctx) {
   }
   async function load(id) {
     try {
-      const data = await api('/sales/agents')
+      const [data, {libraries}] = await Promise.all([api('/sales/agents'), api('/documents/libraries')])
       if (!root.isConnected) return
-      state = data
+      const counts = new Map()
+      data.docs.forEach(d => counts.set(d.library, (counts.get(d.library) || 0) + 1))
+      const names = new Map(libraries.map(l => [l.id, l.name]))
+      names.set('other', '其他资料')
+      state = {...data, counts, names, byId:new Map(data.docs.map(d => [d.id,d]))}
       editing = false
       render(id ?? (state.site || state.agents[0]?.id || 0))
     } catch(e) {
@@ -114,7 +118,7 @@ export function salesAgents(root, ctx) {
     chosen = state.agents.find(a=>a.id===id)
     const a = chosen || {name:'',product:'',persona:'',goal:'',docs:[],fields:state.defaults,keywords:[],threshold:0}
     const deployed = state.agents.find(profile=>profile.id===state.site)
-    const missing = a.docs.filter(i => !state.docs.some(d=>d.id===i))
+    const missing = a.docs.filter(i => !state.byId.has(i))
     const canRemove = chosen && !chosen.assigned && state.site!==id
     root.innerHTML = '<div class="jw-sales-layout"><aside class="stack"><section class="card pad stack">' +
       '<div class="row between"><h3>AI 销售员工</h3><button class="btn sm" data-new>' + icon('plus') + '新建</button></div>' +
@@ -141,12 +145,19 @@ export function salesAgents(root, ctx) {
         '<label><input type="checkbox" name="fields" value="'+esc(key)+'"'+(a.fields.includes(key)?' checked':'')+'>'+esc(label)+'</label>').join('')+'</div>'+
       '<label class="pick"><input name="ask_missing" type="checkbox"'+(a.ask_missing?' checked':'')+'>官网回答后逐项追问，每次最多一项，客户可跳过</label>'+
       '<div class="row between"><strong>可用资料</strong><button type="button" class="s-link" data-docs>'+icon('book-open')+'维护知识库</button></div>'+
-      (missing.length?'<div class="notice-box warning">有 '+missing.length+' 份资料已移出销售可用分类，保存时将解除绑定。</div>':'')+
+      (missing.length?'<div class="notice-box warning">有 '+missing.length+' 份资料已过期或不再适用于销售，保存时将解除绑定。</div>':'')+
+      (state.docs.length?'<div class="grid2" data-doc-filters><label class="field">按知识库筛选<select data-library>'+
+        '<option value="">全部可用资料（'+state.docs.length+'）</option>'+
+        [...state.names].filter(([key])=>state.counts.has(key)).map(([key,title])=>
+          '<option value="'+esc(key)+'">'+esc(title)+'（'+state.counts.get(key)+'）</option>').join('')+
+        '</select></label><label class="field">查找资料<input type="search" placeholder="输入资料标题" data-doc-search></label></div>'+
+        '<div class="quiet" data-doc-count aria-live="polite"></div>':'')+
       '<div class="jw-sales-docs">'+(state.docs.map(doc =>
-        '<label><input type="checkbox" name="doc" value="'+Number(doc.id)+'"'+(a.docs.includes(doc.id)?' checked':'')+'><span>'+esc(doc.title)+
-        '</span><span class="tag '+(doc.category==='公开客服'?'':'gray')+'">'+esc(doc.category)+'</span></label>'
-      ).join('') || '<p class="hint">请先在知识库添加产品、服务、常见问题、话术、公开营销或公开客服资料。</p>')+'</div>'+
-      '<p class="hint">销售草稿会参考已选资料、岗位、人设和目标，须人工确认。官网只引用公开客服原文，按上方设置追问。</p>'+
+        '<label><input type="checkbox" name="doc" value="'+Number(doc.id)+'"'+(a.docs.includes(doc.id)?' checked':'')+'><span>'+
+        '<small class="quiet">'+esc(state.names.get(doc.library)||doc.category)+'</small><br>'+esc(doc.title)+
+        '</span><span class="tag '+(doc.site_available?'':'gray')+'">'+(doc.site_available?'公开客服':'仅草稿')+'</span></label>'
+      ).join('') || '<p class="hint">请先在企业知识库添加销售可用的资料，例如产品说明或常见问题。</p>')+'</div>'+
+      '<p class="hint">草稿仅参考当前使用者有权查看的已选资料，须人工确认。官网只引用「公开客服」原文。问题或答复命中禁止回答规则时，官网和模拟咨询会转人工。</p>'+
       '<strong>转人工规则</strong><div class="grid2"><label class="field">触发词（用逗号分隔）<input name="keywords" maxlength="650" placeholder="批量采购，合同，开票" value="'+esc(a.keywords.join('，'))+'"></label>'+
       '<label class="field">意向达到多少分转人工（0 表示关闭）<input type="number" min="0" max="100" step="1" name="threshold" required value="'+Number(a.threshold)+'"></label></div>'+
       '<p class="hint">访客要求人工、投诉、退订或找不到明确公开答复时，始终交由人工处理。</p>'+
@@ -165,6 +176,34 @@ export function salesAgents(root, ctx) {
       '</section></div></div>'
     icons()
     const form = find('form')
+    if (state.docs.length) {
+      const filters = find('[data-doc-filters]')
+      const library = find('[data-library]'), search = find('[data-doc-search]')
+      const rows = [...form.querySelectorAll('[name=doc]')]
+      const updateDocs = () => {
+        const query = search.value.trim().toLowerCase()
+        let visible = 0, selected = 0, site = 0
+        for (const input of rows) {
+          const doc = state.byId.get(Number(input.value))
+          const shown = (!library.value || doc.library===library.value) && doc.title.toLowerCase().includes(query)
+          input.parentElement.style.display = shown?'':'none'
+          if (shown) visible++
+          if (input.checked) {
+            selected++
+            if (doc.site_available) site++
+          }
+        }
+        find('[data-doc-count]').textContent = (visible?'显示 '+visible+' 份':'未找到匹配资料')+
+          ' · 已选 '+selected+' 份，其中 '+site+' 份可用于官网'
+      }
+      filters.oninput = event => {
+        event.stopPropagation()
+        updateDocs()
+      }
+      search.onkeydown = event => { if (event.key==='Enter') event.preventDefault() }
+      find('.jw-sales-docs').onchange = updateDocs
+      updateDocs()
+    }
     form.oninput = () => {
       editing=true
       find('[data-edited]').textContent='修改未保存'

@@ -78,7 +78,7 @@ def check_docs(root, package=None):
 def export(current):
     """Keep documentation and sample links local. Point code references at GitHub."""
     dest = ROOT/'qa'/f'Jianwei-{current}-docs.zip'
-    examples = {ROOT/'示例'/name for name in ('咖啡店试饮.mp4', '示例线索.csv', '工作台.png')}
+    examples = {ROOT/'示例'/name for name in ('咖啡店试饮.mp4', '示例线索.csv', '工作台.png', '知识库目录.png', '手机知识库.png')}
     pages = manuals(ROOT)
     included = set(pages) | examples
     with ZipFile(dest, 'w', compression=ZIP_DEFLATED) as z:

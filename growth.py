@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 import acquisition
 import crm
 import crm_plus
+import documents
 import intelligence
 import prospect
 from security import current, throttle
@@ -300,12 +301,15 @@ def sync_inquiry(c, p, row_id, item):
     c.execute("""UPDATE growth_marks SET draft='' WHERE job IS NULL AND candidate IN
         (SELECT r.id FROM prospect_candidates r JOIN prospect_plans p ON p.id=r.plan
          WHERE r.lead=? AND p.platform=?)""",(i,p['platform']))
+    draft = _draft(turn['text'])
+    if documents.blocked(c,turn['text'],draft):
+        return
     writing = 'waiting' if _auto_model() and one(c,"""SELECT 1 FROM crm_identities
            WHERE lead=? AND channel=? AND target=? AND permission='已授权' AND expires>?""",
            i,p['platform'],raw['channel_id'],now()) else 'rules'
     c.execute("""INSERT INTO growth_marks(candidate,draft,writing) VALUES(?,?,?)
         ON CONFLICT(candidate) DO UPDATE SET draft=excluded.draft,writing=excluded.writing,job=NULL""",
-        (row_id,_draft(turn['text']),writing))
+        (row_id,draft,writing))
 
 
 def _candidate(c, i, u, version=None):
@@ -495,6 +499,7 @@ def submit(i:int, b:dict, u=Depends(current)):
         r = _read(c,'candidate',i,u)
         if not r['draft'] or r['job'] or r['version']!=b.get('version') or r['lead_version']!=b.get('lead_version'):
             fail('草稿或客户资料已变化，请重新核对',409)
+        if documents.blocked(c,r['data']['note'],body):fail(documents.RESTRICTED)
         account = get(c,'accounts',b.get('account'))
         if (account['channel'] not in SOCIAL or account['channel']!=r['platform']
                 or (r['account'] and account['remote_id']!=r['account'])):
@@ -579,13 +584,15 @@ def analyze(kind:str, i:int, b:dict, u=Depends(current)):
         r = _read(c,kind,i,u)
         if r['version']!=b.get('version') or not r.get('can_edit',True):
             fail('资料已变化或无权编辑，请重新查看',409)
-    product = clean(b.get('product'),160)
+        product = clean(b.get('product'),160)
+        if documents.blocked(c,r['data']['note'],product,r.get('industry','')):fail(documents.RESTRICTED)
     use_model = b.get('model') is True
     fields = _model_analysis(r,product) if use_model else _local_analysis(r,product)
     if r['blocked']:
         fields.update(推荐沟通内容='停止联系',跟进优先级='已拒联或无效，不得触达')
     report = dict(fields=fields,product=product,model=use_model,created=now())
     with db(True) as c:
+        if documents.blocked(c,r['data']['note'],product,*fields.values()):fail(documents.RESTRICTED)
         latest = _read(c,kind,i,u)
         if latest['version']!=r['version'] or latest['blocked']!=r['blocked'] or not latest.get('can_edit',True):
             fail('资料在分析期间发生了变化，请重新分析',409)
@@ -621,6 +628,8 @@ def _rewrite(r):
     config = intelligence._config()
     if not config:
         fail('请先配置模型',503)
+    with db() as c:
+        if documents.blocked(c,r['data']['note']):fail(documents.RESTRICTED)
     text = prospect.mask(r['data']['note'][:800],r['data'])
     instruction = ('只输出一个以“请问”开头、以“？”结束的短问句，向咨询者核实一个具体使用需求。'
                    '只提问，不加称呼、解释、联系方式或任何关于卖方能力和安排的陈述。')
@@ -628,7 +637,10 @@ def _rewrite(r):
     body = _normalize_question(body)
     if not _safe_question(body):
         fail('模型草稿含未核实的内容，请检查本地草稿',502)
-    return '您好，'+body+'您可以直接在这里回复，也可自愿留下电话或微信，方便后续沟通。'
+    reply = '您好，'+body+'您可以直接在这里回复，也可自愿留下电话或微信，方便后续沟通。'
+    with db() as c:
+        if documents.blocked(c,r['data']['note'],reply):fail(documents.RESTRICTED)
+    return reply
 
 
 def _normalize_question(text):
@@ -673,6 +685,8 @@ def draft_tick():
         except (RuntimeError,ValueError,HTTPException):
             status = 'failed'
     with db(True) as c:
+        if documents.blocked(c,r['data']['note'],body):
+            body,status = '','failed'
         c.execute("""UPDATE growth_marks SET writing=?,draft=? WHERE candidate=? AND job IS NULL AND draft!=''
                  AND writing='waiting' AND EXISTS(SELECT 1 FROM prospect_candidates r JOIN leads l ON l.id=r.lead
                     WHERE r.id=? AND r.version=? AND l.version=? AND l.permission!='已拒绝')""",

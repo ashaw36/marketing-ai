@@ -1,4 +1,4 @@
-import {writing} from './work.js'
+import {writing,sourceList} from './work.js'
 import {waitForJob} from './queue.js'
 const cap=(value,max)=>String(value??'').slice(0,max)
 const clean=value=>String(value??'').trim()
@@ -11,6 +11,7 @@ export function create(root,ctx){
  const loadedText=String(loaded?.text||loaded?.result||'')
  const part=(name)=>{const m=loadedText.match(new RegExp('【'+name+'】\\s*([\\s\\S]*?)(?=【(?:标题|口播|分镜|发布文案)】|$)'));return m?m[1].trim():''}
  let busy=false,stage=loaded?'script':'brief',prompt=String(ctx.params.product||ctx.params.prompt||ctx.params.loaded?.prompt||''),title=String(ctx.params.title||part('标题')||''),script=String(ctx.params.script||part('口播')||loadedText),body=part('发布文案')||'',kind='content',timer,job=0,fit=360
+ let sources=loaded?.sources||[]
  const escape=ctx.esc
  root.innerHTML=`<div class="jw-creative stack">
   <section class="card pad stack"><div class="row between"><div><div class="eyebrow">CONTENT STUDIO · 从业务到发布成片</div><h2>AI 内容创作</h2><p class="hint">先讲清业务与目标，再确认脚本，最后制作成片与安排审核。</p></div><button class="btn" data-nav="planner">内容日历</button></div>
@@ -36,6 +37,7 @@ export function create(root,ctx){
   const s=$('[data-script]'); all('[data-step]').forEach(x=>x.classList.toggle('on',x.dataset.step===stage))
   if(stage==='brief'){s.innerHTML='';return}
   s.innerHTML='<div class="row between"><div><span class="eyebrow">'+(stage==='script'?'SCRIPT REVIEW':'PRODUCTION')+'</span><h3> '+(stage==='script'?'检查并编辑口播脚本':'脚本已确认，下一步制作成片')+'</h3></div><span class="tag">'+escape(clean($('#jw-platform').value))+'</span></div>'+field('内容标题','jw-title','<input id="jw-title" maxlength="100" value="'+escape(title)+'">')+field('完整脚本（可编辑）','jw-script','<textarea id="jw-script" rows="12" maxlength="6000">'+escape(script)+'</textarea>')+field('发布文案（可编辑）','jw-body','<textarea id="jw-body" rows="5" maxlength="20000">'+escape(body)+'</textarea>')+'<div class="row"><button class="btn primary" data-confirm>确认脚本</button><button class="btn" data-save>保存到文稿</button><button class="flat" data-back>返回调整需求</button></div><div class="row"><button class="btn" data-remix>根据本稿智能混剪</button><button class="btn" data-avatar>数字人口播</button><button class="btn" data-video>视频工作室</button><button class="btn" data-publish>发布排期</button></div>'+ (stage==='make'?'<p class="notice-box">脚本已确认。选混剪模式并预览素材，再单独提交渲染任务。任何平台发布都需要指定账号并通过人工审核。</p>':'')
+  s.insertAdjacentHTML('beforeend',sourceList(sources,escape))
   $('#jw-title').oninput=e=>title=e.target.value;$('#jw-script').oninput=e=>script=e.target.value;$('#jw-body').oninput=e=>body=e.target.value
   $('[data-confirm]').onclick=()=>{if(!clean(title)||!clean(script))return ctx.toast('标题和脚本都需要填写','error');stage='make';output();root.scrollIntoView({block:'start'})}
   $('[data-save]').onclick=async()=>{try{await ctx.api('/drafts',{method:'POST',body:{kind:'content',title,body:script+'\n\n【发布文案】\n'+body}});ctx.toast('已保存至我的文稿')}catch(e){ctx.toast(e.message,'error')}}
@@ -56,6 +58,7 @@ export function create(root,ctx){
   try{
    const result=await ctx.api('/generations',{method:'POST',body:{kind:'content',prompt:promptFull,options:{platform,tone:'专业可信',duration:30}}})
    job=result.id;const done=await waitForJob(ctx.api,job)
+   sources=done.sources||[]
    title=clean(done.title)||'企业内容创作';script=clean(done.script)||clean(done.spoken_script)||clean(done.text)||clean(done.copy)
    if(done.text&&!done.script){const match=done.text.match(/【口播】\s*([\s\S]*?)(?=\n【|$)/);if(match)script=clean(match[1]);const tm=done.text.match(/【标题】\s*([^\n]+)/);if(tm)title=clean(tm[1]);const pm=done.text.match(/【发布文案】\s*([\s\S]*?)(?=\n【|$)/);if(pm)body=clean(pm[1])}
    if(!script){script=clean(done.text||done.copy);body=script}
@@ -65,7 +68,7 @@ export function create(root,ctx){
   }catch(err){ctx.toast(err.message,'error')}
   finally{busyState(false)}
  }
- $('[data-manual]').onclick=()=>{title='';script='';body='';stage='script';output();$('#jw-title').focus()}
+ $('[data-manual]').onclick=()=>{sources=[];title='';script='';body='';stage='script';output();$('#jw-title').focus()}
  return ()=>clearInterval(timer)
 }
 export async function assets(root,ctx){

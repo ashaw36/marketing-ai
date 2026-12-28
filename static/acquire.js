@@ -295,6 +295,13 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
     try {
       const result = await api('/generate', {method:'POST', body: {kind:'keywords', prompt}})
       if (!el.isConnected) return
+      if (result.blocked) {
+        hints = []
+        suggestedRegion = ''
+        q('.aq-mode').textContent = '已拦截'
+        q('.aq-hints').textContent = result.text
+        return
+      }
       const {words, region} = suggestions(result.text)
       hints = words
       suggestedRegion = region

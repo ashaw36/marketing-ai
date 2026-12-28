@@ -112,6 +112,11 @@ export function wecom(root,ctx){
         const include_memory=el('[data-sales-memory]')?.checked===true
         const result=await api('/generate',{method:'POST',body:{kind:'sales',prompt:ask.body,options:{lead_id:thread.lead,include_memory}}})
         if(!open()||current!==id||!box.isConnected||editor.disabled||n!==version)return
+        if(result.blocked){
+          box.hidden=true
+          toast(result.text,'error')
+          return
+        }
         box.querySelector('p').textContent=result.text
         box.hidden=false
         box.querySelector('button').onclick=()=>{

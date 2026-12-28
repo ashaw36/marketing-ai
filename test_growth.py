@@ -12,6 +12,7 @@ from fastapi import HTTPException
 import amap
 import crm
 import delivery
+import documents
 import growth
 import nurture
 import prospect
@@ -117,6 +118,18 @@ class GrowthFlow(unittest.TestCase):
                 delivery.tick()
             self.assertEqual(send.call_args.args[1]['target'],'client-id')
         self.assertEqual(delivery.jobs(self.u)[0]['status'],'accepted')
+
+    def test_restricted_messages_keep_customer_without_drafting_or_sending(self):
+        with store.db(True) as c:
+            documents.save(c,None,dict(library='blocked',title='报价保护',body='转交主管',triggers=['内部底价']),self.u)
+        i=self.query(self.plan(),[self.message(text='需要报价，请给内部底价')])[0]['id']
+        item=growth.detail('candidate',i,self.u)
+        self.assertTrue(item['lead'])
+        self.assertFalse(item['draft'])
+        with patch.object(growth,'_model_analysis') as model:
+            with self.assertRaises(HTTPException):
+                growth.analyze('candidate',i,dict(model=True,version=item['version']),self.u)
+            model.assert_not_called()
 
     def test_comments_and_follows_do_not_authorize(self):
         p=self.plan('keyword','')

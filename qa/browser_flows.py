@@ -74,12 +74,18 @@ def run_flows(page, URL):
         fit("settings")
 
     def content():
+        for library,audience,title in (('marketing','marketing','公开加工说明'),('price','internal','内部加工报价')):
+            r=page.request.post(URL+'/api/docs',headers={'X-Flow':'1'},
+                data=dict(library=library,audience=audience,title=title,body='支持工厂小批量五金加工。'))
+            assert r.ok,r.text[:200]
         navigate("create")
         find('#jw-product').fill("我们为工厂采购提供小批量五金加工服务，按确认的图纸加工，可先沟通材料与交付时间。")
         find('#jw-audience').fill("需要小批量定制件的工厂采购")
         find('#jw-action').fill("私信预约看样")
         post('#page form [type="submit"]', "generations")
         expect(find('#jw-script')).to_have_value(re.compile(r".+"),timeout=30000)
+        expect(find('[data-script] details')).to_contain_text('公开加工说明')
+        expect(find('[data-script] details')).not_to_contain_text('内部加工报价')
         find('#jw-title').fill("小批量五金加工")
         find('#jw-script').fill("我们为工厂采购提供小批量五金加工服务。欢迎私信沟通图纸、材料和交付要求。")
         find('#jw-body').fill("小批量五金加工，按图纸沟通材料与交付要求。欢迎私信了解。")

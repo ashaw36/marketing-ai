@@ -53,6 +53,17 @@ class SalesAssistTests(unittest.TestCase):
         self.assertNotIn('内部价',str(latest))
         self.assertTrue(self.ask('香蕉多少钱？')['takeover'])
 
+    def test_distinct_faq_entries_do_not_confuse_public_prices(self):
+        self.enable()
+        self.library_doc('faq','门店礼包',
+                         '问：青苹果礼包多少钱？\n答：79 元。\n问：香梨礼包多少钱？\n答：39 元。',audience='support')
+        self.assertTrue(self.ask('价格多少？')['takeover'])
+        specific = self.ask('香梨礼包多少钱？')
+        self.assertFalse(specific['takeover'])
+        self.assertIn('39 元',specific['messages'][-1]['text'])
+        self.assertNotIn('79 元',str(specific))
+        self.assertTrue(self.ask('那多少钱呢？',specific['token'])['takeover'])
+
     def test_current_question_beats_earlier_delivery_topic(self):
         self.enable()
         self.docs('公开客服','青苹果礼包','青苹果礼包售价 79 元。青苹果礼包 2 天发货。')
@@ -122,6 +133,129 @@ class SalesAssistTests(unittest.TestCase):
             self.api('generate','POST',body)
             self.assertEqual(seen['ids'],set())
         self.assertTrue(self.ask('星云版试用多久？')['takeover'])
+
+    def library_doc(self, library, title, body, **opts):
+        data = dict(library=library, title=title, body=body, audience='internal', scope='team')
+        return self.api('docs','POST',{**data, **opts})['id']
+
+    def test_library_sales_permissions_follow_current_owner_and_expiry(self):
+        self.enable()
+        rep = self.new_rep()
+        faq = self.library_doc('faq','门店营业时间','门店营业时间为早上九点至下午五点。',audience='support')
+        unit = self.library_doc('aftercare','售后细则','区域规则甲',scope='unit',unit='北区')
+        private = self.library_doc('sales','销售指南','管理员参考乙',scope='admin')
+        ignored = self.library_doc('company','未勾选的公司资料','公司简介')
+        restricted = [self.library_doc(lib,'内部记录 '+lib,'不可用于销售',scope='admin')
+                      for lib in ('price','hiring','policy','contract')]
+        restricted.append(self.library_doc('blocked','禁止自动报价','交给负责人',scope='admin',triggers=['折扣上限']))
+        restricted.append(self.library_doc('product','过期产品','过期版本',expires=1))
+        for source in restricted:
+            self.profile([faq,source],status=409)
+        catalog = self.api('sales/agents')['docs']
+        self.assertEqual({d['id'] for d in catalog},{faq,unit,private,ignored})
+        self.assertEqual([d['id'] for d in catalog if d['site_available']],[faq])
+        self.assertNotIn('管理员参考乙',str(catalog))
+        profile = self.profile([faq,unit,private])
+        with self.backend.db(True) as c:
+            self.backend.setting_set(c,'crm_routing','round_robin')
+        self.assertFalse(self.ask('门店几点营业？')['takeover'])
+        lead = self.items(rep)[0]['lead']
+        self.api('sales/clients/'+str(lead),'PUT',dict(agent=profile,previous=0),client=rep)
+        request = dict(kind='sales',prompt='门店几点营业？',options=dict(lead_id=lead))
+        def received_by_model(client):
+            with patch.object(self.backend.studio.intelligence,'generate',return_value=dict(
+                    text='回复',model='测试',mode='local',sources=[])) as generate:
+                self.api('generate','POST',request,client=client)
+                return {d['id'] for d in generate.call_args.args[2]}
+        self.assertEqual(received_by_model(self.staff),{faq,unit,private})
+        self.assertEqual(received_by_model(rep),{faq})
+        self.api('documents/units','POST',dict(user=2,unit='北区'))
+        self.assertEqual(received_by_model(rep),{faq,unit})
+        self.api('documents/policy','POST',dict(id=unit,scope='unit',unit='北区',expires=1,version=1))
+        self.assertEqual(received_by_model(rep),{faq})
+        self.assertEqual(received_by_model(self.staff),{faq,private})
+
+    def test_sales_assignment_rechecked_before_returning_generated_text(self):
+        self.enable()
+        faq = self.library_doc('faq','营业时间','门店营业时间为上午九点至下午五点。',audience='support')
+        first = self.profile([faq])
+        second = self.profile([faq],name='第二位员工')
+        self.ask('门店几点营业？')
+        lead = self.items()[0]['lead']
+        route = 'sales/clients/'+str(lead)
+        self.api(route,'PUT',dict(agent=first,previous=0))
+        def transfer(*args):
+            self.api(route,'PUT',dict(agent=second,previous=first))
+            return dict(text='旧员工草稿',mode='local',model='测试',sources=[dict(id=faq)])
+        with patch.object(self.backend.studio.intelligence,'generate',side_effect=transfer):
+            self.api('generate','POST',dict(kind='sales',prompt='几点营业？',options=dict(lead_id=lead)),409)
+
+    def test_blocked_question_and_reply_never_reach_visitor_or_model_memory(self):
+        self.enable()
+        faq = self.library_doc('faq','门店营业时间','门店营业时间为早上九点至下午五点。',audience='support')
+        rule = self.library_doc('blocked','特殊咨询处理','仅主管可知的处置说明',
+                                scope='admin',triggers=['折扣上限'])
+        profile = self.api('sales/agents','POST',dict(name='门店',product='试饮',persona='亲切',goal='确认预约',
+                           keywords=['折扣上限'],docs=[faq]))['id']
+        trial = f'sales/agents/{profile}/simulate'
+        ask = '门店几点营业？'
+        sensitive = '能告知折扣上限吗？'
+        first = self.api(trial,'POST',dict(version=1,questions=[sensitive]))
+        self.assertIn('禁止回答',first['handoff'])
+        self.assertFalse(first['tested'])
+        self.assertNotIn('折扣上限',first['handoff'])
+        self.assertNotIn('仅主管可知',str(first))
+        self.assertTrue(self.api(trial,'POST',dict(version=1,questions=[ask]))['tested'])
+        self.api('sales/site','PUT',dict(agent=profile,confirmed=True,version=1))
+        customer = self.ask(sensitive)
+        self.assertTrue(customer['takeover'])
+        self.assertEqual(customer['messages'][-1]['text'],first['answers'][0])
+        self.assertNotIn('禁止回答',str(customer))
+        self.assertNotIn('仅主管可知',str(customer))
+        item = self.items()[0]
+        self.assertEqual(self.api('inbox/'+str(item['id']))['handoff'], first['handoff'])
+        request = dict(kind='sales',prompt=ask,options=dict(lead_id=item['lead'],include_memory=True))
+        with patch.object(self.backend.studio.intelligence,'generate',return_value=dict(
+                text='回复',model='测试',mode='local',sources=[])) as generate:
+            self.api('generate','POST',request)
+            self.assertNotIn('折扣上限',str(generate.call_args))
+            self.assertNotIn('仅主管可知',str(generate.call_args))
+        with patch.object(self.backend.studio.intelligence,'generate',side_effect=AssertionError('不应访问模型')):
+            self.assertTrue(self.api('generate','POST',{**request,'prompt':sensitive})['blocked'])
+        with patch.object(self.backend.studio.intelligence,'generate',return_value=dict(
+                text='折扣上限为机密',model='测试',mode='local',sources=[])):
+            restricted = self.api('generate','POST',request)
+            self.assertTrue(restricted['blocked'])
+            self.assertNotIn('折扣上限',str(restricted))
+        # Even text added after retrieval must pass the same check as the initial question.
+        suffix = self.library_doc('blocked','暂停自动追问','请人工核实',scope='admin',triggers=['其他问题可以继续留言'])
+        for result in (self.api(trial,'POST',dict(version=1,questions=[ask])), self.ask(ask)):
+            self.assertNotIn('早上九点',str(result))
+            self.assertIn('等待工作人员接手',str(result))
+        self.api('documents/policy','POST',dict(id=suffix,scope='admin',expires=1,version=1))
+        self.assertIn('早上九点',self.ask(ask)['messages'][-1]['text'])
+        self.api('documents/policy','POST',dict(id=rule,scope='admin',expires=1,version=1))
+        self.assertIn('转人工关键词',self.api(trial,'POST',dict(version=1,questions=[sensitive]))['handoff'])
+
+    def test_public_library_expiry_pauses_live_employee_and_requires_new_trial(self):
+        self.enable()
+        main = self.library_doc('faq','门店营业时间','门店营业时间为早上九点至下午五点。',audience='support')
+        other = self.library_doc('aftercare','维修政策','维修服务期为三年。',audience='support')
+        profile = self.profile([main,other])
+        trial = f'sales/agents/{profile}/simulate'
+        ask = '门店几点营业？'
+        enable = dict(agent=profile,confirmed=True,version=1)
+        self.api(trial,'POST',dict(version=1,questions=[ask]))
+        self.api('sales/site','PUT',enable)
+        self.assertFalse(self.ask(ask)['takeover'])
+        self.api('documents/policy','POST',dict(id=other,scope='team',expires=1,version=1))
+        self.assertTrue(self.ask(ask)['takeover'])
+        self.assertFalse(self.api('sales/agents')['agents'][0]['tested'])
+        self.api('sales/site','PUT',enable,409)
+        self.api(trial,'POST',dict(version=1,questions=[ask]))
+        self.api('sales/site','PUT',enable)
+        self.assertFalse(self.ask(ask)['takeover'])
+        self.assertTrue(self.ask('维修服务期几年？')['takeover'])
 
     def test_agent_access_control_and_conflicting_updates(self):
         self.enable()

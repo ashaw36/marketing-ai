@@ -24,7 +24,14 @@ def exercise(browser):
         return r.json()
     submit('docs',dict(title='山野咖啡到店试饮',category='公开客服',body='山野咖啡提供工作日到店试饮。请提前两天预约。'))
     submit('docs',dict(title='山野咖啡内部员工',category='制度',body='山野咖啡试饮需要内部测试工号，绝对不得公开。'))
-    p.click('button[data-jump=inbox]')
+    submit('docs',dict(title='渠道定价',library='price',body='山野咖啡渠道报价 830 元。'))
+    submit('docs',dict(title='内部规则',library='blocked',triggers=['内部底价'],body='转经理核对'))
+    protected=submit('generate',dict(kind='knowledge',options={'library':'price'},prompt='山野咖啡渠道报价多少？'))
+    assert protected['mode']=='local' and '830' in protected['text']
+    restricted=submit('generate',dict(kind='sales',prompt='请问内部底价是多少？'))
+    assert restricted['blocked'] and not restricted['sources']
+    print('PASS local price retrieval and restricted terms with a real model configured')
+    p.goto(url+'/#inbox')
     p.click('[data-tab=settings]')
     p.check('input[name=enabled]')
     p.once('dialog',lambda d:d.accept() if '开启访客接待' in d.message else d.dismiss())
@@ -49,21 +56,22 @@ def exercise(browser):
     expect(visitor.locator('#history')).to_contain_text('下班前',timeout=16000)
     visitor.screenshot(path=str(base/'qa/chat.png'))
     print('PASS visitor, public FAQ, CRM, staff takeover, read reply')
-    p.click('.nav-item[data-jump=create]')
-    p.fill('textarea[name=prompt]','为成都山野咖啡写一段15秒的短视频文案，邀请社区居民预约工作日到店试饮。不要杜撰产品功效。')
+    p.goto(url+'/#create')
+    p.fill('#jw-product','为成都山野咖啡写一段15秒的短视频文案，邀请社区居民预约工作日到店试饮。不要杜撰产品功效。')
     start=time.time()
     with p.expect_response('**/api/generations',timeout=60000) as pending:
-        p.click('form button[type=submit]')
+        p.click('#jw-brief [type=submit]')
     i=pending.value.json()['id']
-    expect(p.locator('[data-op=save]')).to_be_visible(timeout=955000)
+    expect(p.locator('[data-save]')).to_be_visible(timeout=955000)
     data=p.request.get(url+'/api/generations/'+str(i)).json()['result']
     print('model',data['model'],round(time.time()-start,1),'sec')
     assert data['mode']=='model'
-    assert '工号' not in data['text'] and len(data['sources'])==1
-    p.click('[data-op=save]')
+    assert '工号' not in data['text'] and '830' not in data['text'] and [x['title'] for x in data['sources']]==['山野咖啡到店试饮']
+    p.click('[data-confirm]')
+    p.click('[data-save]')
     expect(p.locator('#notices')).to_contain_text('已保存')
     p.screenshot(path=str(base/'qa/model.png'))
-    p.click('[data-op=video]')
+    p.click('[data-video]')
     print('PASS real LLM + save + video handoff',p.locator('[name=script]').input_value()[:130])
     c.close()
 if __name__=='__main__':

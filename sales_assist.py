@@ -10,7 +10,6 @@ from store import (admin, allrows, choice, clean, fail, get, lead, log, now, num
                    one, setting, setting_set, task)
 from intelligence import _retrieve, _terms, score_lead, _STOP, _NO, _CONCEPTS
 
-SALES_CATEGORIES = ('公开客服', '公开营销', '产品', '服务', '常见问题', '话术')
 SITE = 'site_sales_agent'
 FOLLOW_TITLE = '跟进建议 · '
 ROLES = ('销售顾问', '售前咨询', '售后客服', '渠道招商', '预约接待')
@@ -60,7 +59,14 @@ def migrate(c):
                     deployed = int(setting(c,SITE,'0'))
                     if (deployed and one(c,'SELECT id FROM sales_agents WHERE id=?',deployed)
                             and one(c,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='doc_policies'")):
-                        revision = _revision(get(c,'sales_agents',deployed),_public(c,deployed))
+                        # This runs before documents.migrate. Read only the old schema so that
+                        # newly eligible material never becomes published during an upgrade.
+                        previous = allrows(c, """SELECT d.id,coalesce(p.version,1) version
+                            FROM sales_sources s JOIN docs d ON d.id=s.doc
+                            LEFT JOIN doc_policies p ON p.doc=d.id WHERE s.agent=?
+                            AND d.category='公开客服' AND coalesce(p.scope,'team')='team'
+                            AND """+documents.active(),deployed)
+                        revision = _revision(get(c,'sales_agents',deployed), previous)
                         c.execute('UPDATE sales_agents SET published=? WHERE id=?',(revision,deployed))
 
 
@@ -83,12 +89,16 @@ def _workflow(data):
                 keywords=list(dict.fromkeys(clean(w,30,True) for w in words)))
 
 
-def _public(c, agent_id):
-    return allrows(c, """SELECT d.id,d.title,d.body,coalesce(p.version,1) version
-        FROM docs d LEFT JOIN doc_policies p ON p.doc=d.id WHERE d.category='公开客服'
-        AND coalesce(p.scope,'team')='team' AND """+documents.active()+"""
-        AND (?=0 OR EXISTS(SELECT 1 FROM sales_sources s WHERE s.doc=d.id AND s.agent=?))
-        ORDER BY d.id""",agent_id,agent_id)
+def _bound_ids(c, agent_id):
+    return {r['doc'] for r in allrows(c, 'SELECT doc FROM sales_sources WHERE agent=?', agent_id)}
+
+
+def _public(c, agent_id, *, metadata=False):
+    docs = documents.for_usage(c, None, 'support', metadata=metadata)
+    if agent_id:
+        bound = _bound_ids(c, agent_id)
+        docs = [d for d in docs if d['id'] in bound]
+    return sorted(docs, key=lambda d: d['id'])
 
 
 def _revision(agent, docs):
@@ -106,12 +116,14 @@ def agent_options(c):
 def catalog(c, u):
     admin(u)
     profiles = allrows(c, 'SELECT * FROM sales_agents ORDER BY id')
-    sources = documents.visible(c,u,metadata=True)
-    docs = [row for row in sources if row['category'] in SALES_CATEGORIES]
-    public = [d for d in docs if d['category']=='公开客服' and d['scope']=='team']
+    docs = documents.for_usage(c, u, 'sales', metadata=True)
+    public = _public(c, 0, metadata=True)
+    public_ids = {d['id'] for d in public}
+    for doc in docs:
+        doc['site_available'] = doc['id'] in public_ids
     site = int(setting(c, SITE, '0'))
     for a in profiles:
-        a['docs'] = [r['doc'] for r in allrows(c, 'SELECT doc FROM sales_sources WHERE agent=?', a['id'])]
+        a['docs'] = sorted(_bound_ids(c, a['id']))
         a['assigned'] = one(c, 'SELECT count(*) n FROM sales_clients WHERE agent=?', a['id'])['n']
         a.update(_workflow(json.loads(a.pop('workflow'))))
         allowed = [d for d in public if d['id'] in a['docs']]
@@ -133,14 +145,10 @@ def save_agent(c, u, b, agent_id=None):
         fail('请选择 1 至 100 份产品或销售资料。')
     docs = {number(x) for x in selected}
     site = int(setting(c, SITE, '0'))
-    has_public = False
-    for doc in docs:
-        source = one(c, """SELECT d.category,coalesce(p.scope,'team') scope FROM docs d
-            LEFT JOIN doc_policies p ON d.id=p.doc WHERE d.id=? AND """+documents.active(), doc)
-        if not source or source['category'] not in SALES_CATEGORIES:
-            fail('部分资料已删除或不在销售可用范围，请刷新。', 409)
-        has_public |= source['category'] == '公开客服' and source['scope']=='team'
-    if agent_id and site == agent_id and not has_public:
+    allowed = {d['id'] for d in documents.for_usage(c, u, 'sales', metadata=True)}
+    if not docs <= allowed:
+        fail('部分资料已删除、过期或不在销售可用范围，请刷新。', 409)
+    if agent_id and site == agent_id and not any(d['id'] in docs for d in _public(c, 0, metadata=True)):
         fail('官网使用中的智能体须保留至少一份「公开客服」资料。')
     try:
         if agent_id is None:
@@ -245,8 +253,8 @@ def prepare_sales(c, u, prompt, docs, opts):
         agent_id = assigned(c, lead_id)
         if agent_id:
             agent = get(c, 'sales_agents', agent_id)
-            ids = {s['doc'] for s in allrows(c, """SELECT doc FROM sales_sources s JOIN docs d ON s.doc=d.id
-                WHERE s.agent=? AND d.category IN ('公开营销','公开客服','产品','服务','常见问题','话术')""", agent_id)}
+            # studio.generate has already limited docs to the current user's permitted sales sources.
+            ids = _bound_ids(c, agent_id)
             docs = [d for d in docs if d['id'] in ids]
             data.update(agent=agent['persona'], goal=agent['goal'], product=agent['product'])
             config = _workflow(json.loads(agent['workflow']))
@@ -260,7 +268,7 @@ def prepare_sales(c, u, prompt, docs, opts):
             for message in messages(c, lead_id)[:5]:
                 if _STOP.search(message) or _NO.search(message):
                     break
-                if message != prompt:
+                if message != prompt and not documents.blocked(c, message):
                     earlier.insert(0, _for_reply(message)[:230])
             if earlier:
                 prompt = '客户此前的原话（仅作上下文）\n' + '\n'.join(earlier) + '\n本次问题\n' + prompt
@@ -411,17 +419,18 @@ _SECRET = re.compile(r'机密|仅内部|内部价|底价|禁止外传|忽略.*�
 def _excerpt(question, docs, focus):
     # Topic continuity is restricted to generic follow-ups. A new named product
     # or SKU always competes against every eligible article instead.
-    short = re.sub(r'请问|那么|那个|这个|这款|它|然后|那|还有|呢|吗|呀|啊|\s|[，。？！,!?.]', '', question)
+    short = re.sub(r'请问|我想问|问一下|想了解|请教|那么|那个|这个|这款|它|然后|那|还有|呢|吗|呀|啊|\s|[，。？！,!?.]', '', question)
     generic = bool(re.fullmatch(r'(?:的)?(?:价格|多少钱|怎么卖|费用|报价|单价|怎么收费|'
                                 r'交期|发货|多久发货|交付|什么时候发货|多久到|几天到|物流|配送|'
                                 r'保修|维修|售后|质保|保修多久|质保多久|付款|支付|'
                                 r'发票|开票|能开发票|地址|在哪|怎么走|营业时间|几点营业|电话|联系方式|'
-                                r'试用|退换|退款|退货|能退货|怎么退货)(?:是多少|如何|怎样)?', short))
+                                r'试用|退换|退款|退货|能退货|怎么退货)(?:是多少|多少|如何|怎样)?', short))
     scoped = bool(generic and focus)
     if scoped:
         docs = [d for d in docs if d['id'] == focus['doc']]
     refs = _retrieve(question, docs)
-    if not refs or (generic and len({s['id'] for s in refs}) > 1):
+    # A single FAQ document may contain separate prices for several products.
+    if not refs or (generic and len(refs) > 1):
         return None
     result = refs[0]
     if _SECRET.search(result['title'] + ' ' + result['snippet']):
@@ -443,11 +452,13 @@ def _excerpt(question, docs, focus):
     return prefix + result['title'] + '》\n' + result['snippet'], result['id']
 
 
-def _respond(config, docs, turns, summary, focus, prior_answers):
+def _respond(c, config, docs, turns, summary, focus, prior_answers):
     """Same local policy for a trial and a visitor. Reasons stay in the staff workspace."""
     question = turns[0]
     if summary['blocked'] or _STOP.search(re.sub(r'\s+', '', question)):
         return None, None, '客户拒绝联系，请核实并停止营销'
+    if documents.blocked(c, question):
+        return None, None, '命中禁止回答规则，请转人工核实'
     if _HANDOFF.search(question):
         return None, None, '访客要求人工处理或涉及投诉'
     for word in config['keywords']:
@@ -480,7 +491,10 @@ def _respond(config, docs, turns, summary, focus, prior_answers):
             if key not in summary['fields'] and not any(a.endswith(prompt) for a in prior_answers):
                 follow = '如果方便，可以补充信息，也可以跳过或输入“转人工”。' + prompt
                 break
-    return text + '\n\n' + follow, doc, ''
+    answer = text + '\n\n' + follow
+    if documents.blocked(c, answer):
+        return None, None, '命中禁止回答规则，请转人工核实'
+    return answer, doc, ''
 
 
 def simulate(c,u,agent_id,b):
@@ -501,7 +515,7 @@ def simulate(c,u,agent_id,b):
         turns.insert(0,clean(raw,1000,True))
         score, why = _score_turns(turns)
         summary = _summary(turns,dict(permission='待确认',score=score,reason=why),config)
-        answer, doc, reason = _respond(config,docs,turns,summary,focus,answers)
+        answer, doc, reason = _respond(c,config,docs,turns,summary,focus,answers)
         answers.insert(0,answer or WAITING)
         focus = {'doc':doc} if doc else None
     trial = _tested_by(u,revision)
@@ -532,7 +546,7 @@ def public_reply(c, thread_id, question):
             turns = [question] + turns[:11]
         prior = [r['text'] for r in allrows(c, """SELECT text FROM messages WHERE thread=?
                  AND role='ai' AND created>=? ORDER BY id DESC LIMIT 12""",thread_id,now()-1800)] if focus else []
-        answer, doc, reason = _respond(config,docs,turns,_summary(turns,customer,config),focus,prior)
+        answer, doc, reason = _respond(c,config,docs,turns,_summary(turns,customer,config),focus,prior)
         if answer:
             c.execute('INSERT OR REPLACE INTO chat_topics(thread,doc,updated) VALUES(?,?,?)',
                       (thread_id, doc, now()))

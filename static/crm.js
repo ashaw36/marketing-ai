@@ -557,6 +557,7 @@ export function mountLeads(root, ctx) {
   }
   function assistant(answer) {
     if (!answer) return ''
+    if (answer.blocked) return '<div class="crm-error" role="alert">'+esc(answer.text)+'</div>'
     return '<div class="crm-result"><div><strong>' + (answer.type === 'call' ? '通话小结' : '回复建议') +
       '</strong>' + tag(answer.mode === 'model' ? 'AI 模型' : '本地检索与规则','mint') + '</div>' +
       '<textarea aria-label="助手草稿" rows="5" maxlength="16000">' + esc(answer.text) + '</textarea>' +

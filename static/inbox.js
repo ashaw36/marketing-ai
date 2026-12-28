@@ -27,7 +27,7 @@ export function inbox(root, ctx) {
     '<div class="row"><span data-enabled></span><button type="button" class="btn sm" data-refresh>'+icon('refresh-cw')+'刷新</button></div></div>'
   root.innerHTML = '<div class="stack jw-ib">'+state+
     '<div class="notice-box warning" role="status" hidden data-warning></div>'+
-    '<div class="notice-box warning" data-off hidden>官网接待已关闭，仍可查看已有会话。启用前请在知识库添加分类为「公开客服」的文档。'+
+    '<div class="notice-box warning" data-off hidden>官网接待已关闭，仍可查看已有会话。启用前请在知识库添加使用场景为「公开客服」的资料。'+
     (admin?'<button class="s-link" type="button" data-configure>配置接待 '+icon('arrow-right')+'</button>':'需要开放访客入口时，请联系管理员。')+'</div>'+
     '<div data-page="messages" class="jw-ib-desk card"><div class="jw-ib-left">'+
     '<div class="jw-ib-filter"><div class="row between"><h3>最近会话</h3><span class="quiet">每 5 秒刷新</span></div>'+
@@ -242,7 +242,7 @@ export function inbox(root, ctx) {
     const iframe = '<iframe title="在线咨询" src="'+esc(url)+'" width="100%" height="600" loading="lazy" referrerpolicy="no-referrer"></iframe>'
     setup.innerHTML =
       '<section class="card pad stack"><div class="row between"><h3 class="row">'+icon('bot')+'自动接待</h3><span data-current></span></div>'+
-      '<div class="notice-box">'+icon('shield-check')+'为保护内部知识，访客客服只读取分类为「公开客服」的文档。启用前请先到知识库添加资料，分类栏手动输入「公开客服」。</div>'+
+      '<div class="notice-box">'+icon('shield-check')+'访客客服只读取有效的「公开客服」资料。请先在 FAQ 等知识库添加资料，访问范围选择「企业全员」，使用场景选择「公开客服」。</div>'+
       '<form class="stack"><label class="pick"><input type="checkbox" name="enabled" '+(admin?'':'disabled')+'>开放官网访客咨询入口</label>'+
       '<label class="field">访客欢迎语<textarea name="welcome" rows="4" maxlength="500" required '+(admin?'':'readonly')+'></textarea></label>'+
       (admin?'<div class="row"><button type="submit" class="btn primary">'+icon('save')+'保存接待设置</button><span class="quiet" data-unsaved></span></div>':

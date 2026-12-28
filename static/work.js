@@ -20,6 +20,11 @@ function saveFile(title,text){
  const url=URL.createObjectURL(new Blob(['\uFEFF',text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a')
  a.href=url;a.download=title.slice(0,60).replace(/[\\/:*?"<>|]/g,'-')+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000)
 }
+export function sourceList(sources,esc){
+ if(!sources?.length)return ''
+ return '<details class="inset"><summary>参考资料 · '+sources.length+'</summary>'+sources.map(s=>
+  '<p class="hint"><strong>'+esc(s.title)+'</strong> '+esc(s.snippet)+'</p>').join('')+'</details>'
+}
 const jobs=new Map()
 export function writing(root,ctx){
  const {params,api,icons,icon,go,esc,toast,field,model}=ctx
@@ -40,7 +45,7 @@ export function writing(root,ctx){
  field(label,'prompt','<textarea name="prompt" rows="8" required maxlength="10000" placeholder="'+esc(hint)+'">'+esc(job.prompt)+'</textarea>')+
  '<div class="grid2">'+field('目标平台','platform','<select name="platform">'+options(['视频号','抖音','小红书','快手','企业微信','微信','短信','企业官网','通用'],job.platform)+'</select>')+
  field('表达风格','tone','<select name="tone">'+options(['专业可信','轻松自然','简短直接','故事叙述','知识科普'],job.tone)+'</select>')+'</div>'+
-  (kind==='benchmark'?'':'<p class="quiet">仅引用「公开营销」和「公开客服」分类的资料。</p>')+
+  (kind==='benchmark'?'':'<p class="quiet">仅引用使用场景为「公开营销」或「公开客服」的有效资料。</p>')+
   '<div class="row between"><button class="btn primary" type="submit">'+icon('sparkles')+verb+'</button><button type="button" class="s-link" data-jump="queue">查看生成任务 '+icon('arrow-right')+'</button></div><div class="row between"><span class="quiet">'+esc(model)+'</span><button type="button" class="s-link" data-jump="knowledge">管理知识库 '+icon('chevron-right')+'</button></div></form><section class="card pad stack studio-result"></section></div></div>'
  const form=root.querySelector('form'),result=root.querySelector('.studio-result')
  const btn=form.querySelector('[type=submit]')
@@ -62,7 +67,7 @@ export function writing(root,ctx){
   result.innerHTML='<div class="row between"><h3>编辑文稿</h3><span class="tag">'+esc(job.model)+'</span></div>'+
   '<input aria-label="文稿标题" class="draft-title" maxlength="100" value="'+esc(job.title)+'" placeholder="文稿标题">'+
   '<textarea aria-label="文稿正文" class="writing" maxlength="40000">'+esc(job.result)+'</textarea>'+
-  (job.sources.length?'<details class="inset"><summary>参考资料 · '+job.sources.length+'</summary>'+job.sources.map(s=>'<p class="hint"><strong>'+esc(s.title)+'</strong> '+esc(s.snippet)+'</p>').join('')+'</details>':'')+
+  sourceList(job.sources,esc)+
   '<p class="quiet">请检查事实、报价和使用权。保存到文稿库后可跨会话使用。</p><div class="row"><button class="btn primary" data-op="save">'+icon('save')+'保存文稿</button>'+
   (['content','benchmark'].includes(kind)?'<button class="btn" data-op="video">'+icon('video')+'制作视频</button>':'')+
   (ctx.release>=8&&['content','benchmark'].includes(kind)?'<button class="btn" data-op="compose">'+icon('clapperboard')+'智能成片</button>':'')+

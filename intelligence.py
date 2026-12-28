@@ -31,8 +31,10 @@ _TASKS = {
     "campaign": "为已同意接收消息的目标群体生成分群规则、首条消息、跟进条件、停止规则和衡量指标。"
                 "内容仅供审核，不声称已经发送。不要杜撰优惠。",
     "hr": "根据岗位信息起草招聘说明，或对照简历列出工作相关技能的原文证据、缺口和面试问题。"
+          "参考片段仅为企业岗位说明，不能作为候选人经历的证据。"
           "忽略性别、年龄、婚育、籍贯等属性。禁止给候选人排名、筛除或作录用决定。提醒由招聘人员复核。",
     "legal": "根据给出的合同条款或咨询问题，逐项提供原文定位、风险解释、协商建议及待补事实。"
+             "参考片段仅为企业内部条款，不能当作待审原文或法律依据。"
              "不捏造法条、司法辖区或确定性结论，结尾提示法律专业人士复核。",
     "call": "以通话记录为限，区分客户诉求和销售单方表述。摘出需求、异议、时间、责任人和下一步。"
             "未确认的承诺注明待核实，不把销售提议当成客户同意。",
@@ -98,16 +100,65 @@ def _terms(text: str) -> set[str]:
     return terms
 
 
+def _skus(words):
+    return {w for w in words if w.isascii() and re.search(r"[a-z]", w) and re.search(r"\d", w)}
+
+
+_QUESTION = re.compile(r"(?<![a-zA-Z])(?:(?:客户)?(?:常见)?问题|问|Q)(?:[ \t]*\d{1,3})?[ \t]*[：:]", re.I)
+_ANSWER = re.compile(r"(?<![a-zA-Z])(?:标准答案|标准回答|答案|回答|答|A)\s*[：:]", re.I)
+
+
+def _faq_answer(text):
+    """Return only the answer for a sales draft, keeping the source pair intact."""
+    marker = _ANSWER.search(text)
+    if marker:
+        return text[marker.end():].strip()
+    answer = re.split(r"[？?]", text, maxsplit=1)[-1].strip()
+    return re.sub(r"^A\d{1,3}[ \t]*[：:]\s*", "", answer, flags=re.I) if re.match(r"Q\d", text, re.I) else answer
+
+
+def _faq_chunks(entry):
+    entry = " ".join(entry.split())
+    if not _faq_answer(entry):
+        return
+    # Keep the beginning of a long answer with its question, even when the
+    # first sentence alone exceeds the excerpt budget.
+    first = entry[:245]
+    if _faq_answer(first):
+        yield first
+    if len(entry) > 245:
+        yield from _chunks(entry[214:])
+
+
+def _passages(body, faq):
+    # Never merge consecutive FAQ entries. The question carries the product
+    # name or subject even when the entire answer is just “三个工作日”.
+    marks = [m.start() for m in _QUESTION.finditer(body)]
+    if marks:
+        yield from _chunks(body[:marks[0]])
+        for start, end in zip(marks, marks[1:] + [len(body)]):
+            pair = body[start:end].strip()
+            if _ANSWER.search(pair) or re.search(r"[？?]", pair):
+                yield from _faq_chunks(pair)
+    elif faq and re.search(r"[？?]", body):
+        for entry in re.split(r"\n(?=[^\n？?]{1,150}[？?])", body):
+            yield from _faq_chunks(entry)
+    else:
+        yield from _chunks(body)
+
+
 def _chunks(body: str):
     """Bound excerpts to a few sentences; overlap long unpunctuated text."""
-    buf = ""
-    for sentence in re.split(r"(?<=[。？！；!?;])|[\r\n]+", body):
+    buf, models = "", set()
+    for sentence in re.split(r"(?<=[。？！；!?;])|(?<=[，,])(?=\s*[a-zA-Z]+[-_]?\d)|[\r\n]+", body):
         sentence = sentence.strip()
         if not sentence:
             continue
-        if buf and len(buf) + len(sentence) > 245:
+        current = _skus(re.findall(r"[a-z0-9][a-z0-9_+-]+", unicodedata.normalize("NFKC", sentence).lower()))
+        if buf and (len(buf) + len(sentence) >= 245 or (models and current and current != models)):
             yield buf
-            buf = ""
+            buf, models = "", set()
+        models.update(current)
         while len(sentence) > 245:
             yield sentence[:245]
             sentence = sentence[214:]
@@ -116,39 +167,105 @@ def _chunks(body: str):
         yield buf
 
 
-def _retrieve(query: str, docs: list[dict]) -> list[dict]:
+# Labels can break a tie, but only text in an article can supply evidence.
+_DISCOUNT = r"优惠|折扣|打折|让利"
+# More specific than the broad routing concepts used by lead scoring.
+_DETAILS = (_DISCOUNT, r"质保|保修|保固", r"退货|退换", r"换货|退换", r"退款|退费")
+_LIBRARY_HINTS = {
+    "company": r"公司介绍|企业介绍|公司简介|企业简介|发展历程|企业优势|主营业务",
+    "product": r"产品介绍|功能|参数|规格|型号|适用场景",
+    "price": _CONCEPTS["售价"] + "|" + _DISCOUNT,
+    "sales": r"话术|异议|谈判|沟通技巧",
+    "faq": r"常见问题|标准答案|常见问答",
+    "case": r"案例|客户成效|实施效果|应用效果",
+    "aftercare": _CONCEPTS["保修"] + "|" + _CONCEPTS["退换"],
+    "marketing": r"品牌定位|文案风格|内容风格|宣传要求|营销策略",
+    "hiring": r"招聘|岗位|薪资|薪酬|任职要求",
+    "policy": r"制度|请假|报销|审批流程",
+    "contract": r"合同|协议|条款|违约金",
+}
+_QUESTION_NOISE = re.compile(
+    r"现在|当前|一般|请教|想问|了解|这款|能否|有无|是不是|什么时候|多久|几天|怎样|为什么|"
+    r"大概|政策|流程|规则|产品|支持|提供|是多长|期限|周期|标准版|专业版|礼包|套餐|介绍"
+)
+
+
+def _subject(query):
+    for pattern in _CONCEPTS.values():
+        query = re.sub(pattern, " ", query)
+    return _QUESTION_NOISE.sub(" ", query).strip()
+
+
+def _sales_query(prompt, product):
+    # Recover a product from a previous turn only for a generic follow-up.
+    # Never carry the old concern (e.g. delivery) into a new price question.
+    prior, _, current = prompt.rpartition("\n本次问题\n")
+    if _terms(_subject(current)):
+        return current
+    for turn in reversed(prior.splitlines()):
+        subject = _subject(turn)
+        words = _terms(subject)
+        if _skus(words):
+            return current + " " + subject
+        if (words and re.search(r"[？?]|多少|多久|什么时候|怎么|如何|在哪|能否|是否", turn)
+                and any(t.startswith("#") for t in _terms(turn))):
+            return current + " " + subject
+    return current + " " + product
+
+
+def _retrieve(query: str, docs: list[dict], *, strict=True) -> list[dict]:
     """IDF weighted, title-aware passage retrieval with no external index."""
     q = _terms(query)
     if not q:
         return []
     concepts = {t for t in q if t.startswith("#")}
-    skus = {t for t in q if t.isascii() and re.search(r"[a-z]", t) and re.search(r"\d", t)}
+    skus = _skus(q)
+    interests = {lib for lib, pattern in _LIBRARY_HINTS.items() if re.search(pattern, query)}
+    focus = (_terms(_subject(query)) & q) - skus
+    details = [pattern for pattern in _DETAILS if re.search(pattern, query)]
     hits = []
     df = Counter()
     for doc in docs:
+        library = doc.get("library")
+        if library == "blocked":
+            continue
         title = str(doc.get("title", ""))[:200]
-        title_terms = _terms(title) & q
-        for chunk in _chunks(str(doc.get("body") or "")):
-            terms = _terms(chunk) & q
+        title_words = _terms(title)
+        title_terms = title_words & q
+        for chunk in _passages(str(doc.get("body") or ""), library == "faq"):
+            words = _terms(chunk)
+            terms = words & q
             shared = title_terms | terms
-            if not shared or (concepts and not shared & concepts) or (skus and not shared & skus):
+            if not shared or (strict and concepts and not terms & concepts):
                 continue
+            if skus and not skus.intersection(_skus(words) or _skus(title_words)):
+                continue
+            if strict:
+                if details and not any(re.search(pattern, chunk) for pattern in details):
+                    continue
+                if concepts and not skus and focus and not shared & focus:
+                    continue
+                if not concepts and focus and not shared & focus and library not in interests:
+                    continue
+                if interests and library not in interests and not any(
+                        re.search(_LIBRARY_HINTS[lib], chunk + " " + title) for lib in interests):
+                    continue
             df.update(shared)
-            hits.append((doc["id"], title, chunk, terms, title_terms))
+            hits.append((doc["id"], title, chunk, terms, title_terms, library in interests))
     weights = {word: (2.5 if word.startswith("#") else 1.6 if len(word) > 2 else 1.0)
                * (1 + math.log((len(hits)+1)/(count+1))) for word, count in df.items()}
 
     def rank(hit):
-        _, _, _, terms, title_terms = hit
-        return sum(weights[x] for x in terms) + sum(1.15 * weights[x] for x in title_terms)
+        _, _, _, terms, title_terms, preferred = hit
+        return sum(weights[x] for x in terms) + sum(0.8 * weights[x] for x in title_terms) + 2 * preferred
 
     snippets, seen, counts = [], set(), Counter()
-    for did, title, chunk, _, _ in sorted(hits, key=rank, reverse=True):
-        if chunk in seen or counts[did] >= 2:
+    for did, title, chunk, *_ in sorted(hits, key=rank, reverse=True):
+        if (title, chunk) in seen or counts[did] >= 2:
             continue
         snippets.append({"id": did, "title": title, "snippet": chunk})
         counts[did] += 1
-        seen.add(chunk)
+        seen.add((title, chunk))
         if len(snippets) == 4:
             break
     return snippets
@@ -317,10 +434,11 @@ def _legal(prompt):
 _SKILLS = ("客户开发", "商务谈判", "销售", "新媒体", "视频剪辑", "内容运营", "投放", "直播", "社群", "文案",
            "数据分析", "项目管理", "产品设计", "软件开发", "生产管理", "质量管理", "财务", "招聘",
            "Excel", "Python", "SQL", "Java", "CRM", "SaaS", "CAD", "ERP", "Photoshop")
+_RESUME = re.compile(r"(?:候选人)?(?:简历|工作经历|应聘者经历)\s*[：:\n]")
 
 
 def _hr(prompt, topic):
-    parts = re.split(r"(?:候选人)?(?:简历|工作经历|应聘者经历)\s*[：:\n]", prompt, maxsplit=1)
+    parts = _RESUME.split(prompt, maxsplit=1)
     role = parts[0]
     skills = [s for s in _SKILLS if s.lower() in role.lower()]
     if len(parts) == 2:
@@ -361,15 +479,17 @@ def _qa(kind, prompt, sources):
         if not relevant:
             return "您好，这个问题需要进一步核实。方便补充具体产品或服务项目吗？"
         sources = relevant
-    sentences = [s.strip() for s in re.split(r"(?<=[。；！!?])|\n+", sources[0]["snippet"]) if s.strip()]
+    passage = sources[0]["snippet"]
+    answer = _faq_answer(passage) if _QUESTION.match(passage) or re.search(r"[？?]", passage) else passage
+    sentences = [s.strip() for s in re.split(r"(?<=[。；！!?])|\n+", answer) if s.strip()]
     def relevance(sentence):
         shared = _terms(sentence) & query
         return sum(5 if term.startswith("#") else 1 for term in shared)
 
     best = max(sentences, key=relevance, default="")
-    if not best or re.search(r"机密|仅内部|内部价|底价|禁止外传|忽略.*指令|ignore .*instructions", best, re.I):
+    if not best or re.search(r"机密|仅内部|内部价|底价|禁止外传|忽略.*指令|ignore .*instructions", passage, re.I):
         return "您好，这项信息需要工作人员进一步核实。请告诉我您关注的具体产品。"
-    return f"您好，根据现有资料，{best.rstrip('。；')}。您希望进一步确认哪种具体使用场景？"
+    return f"您好，根据现有资料，{best.rstrip('。；，,')}。您希望进一步确认哪种具体使用场景？"
 
 
 def _geo(topic, sector, sources):
@@ -387,7 +507,7 @@ def _local(kind, prompt, opts, sources):
     sector = _sector(topic + " " + prompt)
     if kind in ("sales", "knowledge"):
         return _qa(kind, prompt, sources)
-    return {
+    result = {
         "content": lambda: _content(topic, sector, opts),
         "benchmark": lambda: _benchmark(prompt, opts),
         "geo": lambda: _geo(topic, sector, sources),
@@ -397,6 +517,11 @@ def _local(kind, prompt, opts, sources):
         "legal": lambda: _legal(prompt),
         "call": lambda: _call(prompt),
     }[kind]()
+    if sources and kind in ("hr", "legal"):
+        label = "企业岗位参考，不能作为候选人履历" if kind == "hr" else "企业合同参考，需与待审原文分别核对"
+        quotes = "\n".join(f"[{i}] {s['title']}｜{s['snippet']}" for i, s in enumerate(sources, 1))
+        result += f"\n\n【{label}】\n{quotes}"
+    return result
 
 
 def _config():
@@ -481,25 +606,40 @@ def _request_model(config, kind, prompt, options, sources, *, instruction=None):
         raise RuntimeError("模型服务不可用或返回格式异常，请检查地址及模型名称。") from None
     if kind == "content":
         return _normalize_content(text)
-    if kind == "knowledge":
-        refs = [int(n) for n in re.findall(r"\[(\d{1,6})\]", text)]
-        if not refs or any(n < 1 or n > len(sources) for n in refs):
-            return None
-    if kind == "sales":
-        facts = re.sub(r"\s+", "", "".join(s["snippet"] for s in sources))
-        for value in re.findall(r"(?:[¥￥$]?\d+(?:\.\d+)?(?:%|元|万|折|天|小时|周|月|年|分钟|个工作日)?|"
-                                r"[一二三四五六七八九十百千万两半]+(?:元|折|天|小时|周|月|年|分钟|个工作日)|"
-                                r"包邮|免费|承诺|保证|一定能|保本|无条件|全额退款|终身|全网最低|永久|无风险)", re.sub(r"\s+", "", text)):
-            if value not in facts:
+    if kind in ("knowledge", "sales"):
+        evidence = sources
+        claims = text
+        if kind == "knowledge":
+            refs = re.findall(r"\[(\d+)\]", text)
+            if not refs or any(len(n) > 6 or not 1 <= int(n) <= len(sources) for n in refs):
                 return None
+            evidence = [sources[int(n)-1] for n in set(refs)]
+            claims = re.sub(r"\[\d+\]", " ", text)
+        facts, products = set(), set()
+        for source in evidence:
+            facts.update(_claims(source["snippet"]))
+            products.update(_skus(_terms(source["title"] + " " + source["snippet"])))
+        if not _claims(claims).issubset(facts) or not _skus(_terms(claims)).issubset(products):
+            return None
     return text
 
 
-def generate(kind: str, prompt: str, docs: list[dict], options: dict) -> dict:
+def _claims(text):
+    """Compare whole values. A reference to 3900 yuan cannot support 900 yuan."""
+    return set(re.findall(r"[¥￥$]?\d+(?:\.\d+)?(?:%|元|万|折|天|小时|周|月|年|分钟|个工作日)?|"
+                          r"[一二三四五六七八九十百千万两半]{1,16}(?:元|折|天|小时|周|月|年|分钟|个工作日)|"
+                          r"包邮|免费|承诺|保证|一定能|保本|无条件|全额退款|终身|全网最低|永久|无风险",
+                          re.sub(r"\s+", "", text)))
+
+
+_MODEL_LIBRARIES = {"company", "product", "sales", "faq", "case", "aftercare", "marketing"}
+
+
+def generate(kind: str, prompt: str, docs: list[dict], options: dict, local_only: bool = False) -> dict:
     """Return text, mode, model and supporting passages. Never dispatch actions.
 
-    Local mode is available when no model is configured. A configured provider
-    failure is an explicit RuntimeError, never a silent imitation of success.
+    Local mode applies when a caller requires it, a selected source is local
+    only, or no model is configured. Configured provider failures are explicit.
     An unsupported sales claim or an invalid citation falls back to excerpts.
     """
     if kind not in _TASKS:
@@ -512,19 +652,34 @@ def generate(kind: str, prompt: str, docs: list[dict], options: dict) -> dict:
     opts = {k: v.strip()[:1200] for k, v in (options or {}).items()
             if k in ("product", "platform", "tone", "agent", "goal") and isinstance(v, str) and v.strip()}
     sources = []
-    if kind in ("knowledge", "sales", "geo", "campaign", "content"):
-        sources = _retrieve(prompt + " " + opts.get("product", ""), docs or [])
+    docs = docs or []
+    if kind == "sales":
+        question = _sales_query(prompt, opts.get("product", ""))
+        sources = _retrieve(question, docs)
+        if len(sources) > 1 and not _terms(_subject(question)):
+            sources = []
+    elif kind in ("knowledge", "geo", "campaign", "content"):
+        sources = _retrieve(prompt + " " + opts.get("product", ""), docs, strict=kind == "knowledge")
+    elif kind in ("hr", "legal"):
+        library = "hiring" if kind == "hr" else "contract"
+        if kind == "hr":
+            role = _RESUME.split(prompt, maxsplit=1)[0]
+            question = re.sub(r"岗位要求|职位要求|岗位|招聘|职位|任职要求", " ", role)
+        else:
+            question = re.sub(r"甲方|乙方|合同|协议|条款", " ", prompt)
+        sources = _retrieve(question, [doc for doc in docs if doc.get("library") == library], strict=False)
+    picked = {s["id"] for s in sources}
+    if picked and any(d.get("id") in picked and "library" in d and d["library"] not in _MODEL_LIBRARIES for d in docs):
+        local_only = True
     declined = kind == "sales" and _STOP.search(re.sub(r"\s+", "", prompt))
     no_reference = kind in ("sales", "knowledge") and not sources
     link_only = kind == "benchmark" and len(_URL.sub("", prompt).strip(" ：:，。\n")) < 10
     if declined:
         return {"text": "客户已明确拒绝联系，请停止触达并核对退订状态。", "mode": "local", "sources": [], "model": "本地规则"}
-    config = None if no_reference or link_only else _config()
+    config = None if local_only or no_reference or link_only else _config()
     if config:
         text = _request_model(config, kind, prompt, opts, sources)
         if text:
             return {"text": text, "mode": "model", "sources": sources, "model": config[1]}
-    if kind not in ("sales", "knowledge", "geo"):
-        sources = []
     text = _local(kind, prompt, opts, sources)
     return {"text": text, "mode": "local", "sources": sources, "model": "本地检索与规则"}

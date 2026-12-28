@@ -593,6 +593,7 @@ export async function presenter(root,{api,user,esc,toast,icons,icon,fmt,go,param
    case 'draft':
     return open('按产品资料生成口播文案',`<p class="hint">本机文案规则可用。配置大模型时会按服务配置处理下面的产品信息。生成后可人工改写。此步骤不生成音频、口型或视频。</p>${field('brief','产品信息和创作要求','required maxlength="3000" placeholder="介绍产品、目标客户、卖点和期望时长"}')}${submit('生成并填入草稿')}`,async fd=>{
       const answer=await api('/generate',{method:'POST',body:{kind:'content',prompt:fd.get('brief').trim(),options:{platform:'视频号'}}})
+      if(answer.blocked)throw new Error(answer.text)
       const part=name=>{const match=answer.text.match(new RegExp('【'+name+'】\\s*([\\s\\S]*?)(?=【(?:标题|口播|分镜|发布文案)】|$)'));return match?match[1].trim():''}
       const title=part('标题').slice(0,100),script=part('口播')
       if(!title||!script||script.length>600)throw new Error('没有取得符合口播要求的文案。请重试或精简产品说明。')

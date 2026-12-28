@@ -4,7 +4,7 @@ import logging
 import os
 from datetime import date,timedelta
 from fastapi import APIRouter,Depends
-import delivery,intelligence,planner_content,planner_references,remix,store
+import documents,delivery,intelligence,planner_content,planner_references,remix,store
 from avatars import check_publish
 from security import current,throttle
 from store import admin,allrows,check_owner,choice,clean,db,fail,get,log,now,number,one
@@ -107,8 +107,14 @@ def create(b:dict,u=Depends(current)):
     rows=planner_content.calendar(biz,source)
     strategy=planner_content.strategy(biz,source)
     advice={'model':'本地规则','advice':'按已填写资料规划，缺少依据的价格及宣传承诺请人工补充。','topics_generated':False}
-    if b.get('ai') is True:advice=planner_content.improve(biz,source or {},rows)
+    inputs=[*biz.values(),str(source or {})[:2600]]
+    if b.get('ai') is True:
+        with db() as c:
+            if documents.blocked(c,*inputs):fail(documents.RESTRICTED)
+        advice=planner_content.improve(biz,source or {},rows)
     with db(True) as c:
+        if documents.blocked(c,*inputs,advice['advice'],*(r['topic'] for r in rows)):
+            fail(documents.RESTRICTED)
         i=c.execute("""INSERT INTO creative_plans(author,company,product,audience,goal,facts,action,start_date,created,updated,
                        strategy,advice,planner_model,topics_generated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (u['id'],biz['company'],biz['product'],biz['audience'],biz['goal'],biz['facts'],biz['action'],start,now(),now(),
@@ -160,12 +166,18 @@ def script(i:int,b:dict,u=Depends(current)):
     with db() as c:
         d=dict(day_access(c,u,i));p=plan_access(c,u,d['plan'])
         biz={k:p[k] for k in ('company','product','audience','goal','facts','action')}
+        brief=planner_content.brief(biz,d)
+        if documents.blocked(c,brief,platform,tone):fail(documents.RESTRICTED)
+        if mode=='model':docs=documents.for_usage(c,None,'content')
     if mode=='model':
-        out=intelligence.generate('content',planner_content.brief(biz,d),[],{'platform':platform,'tone':tone})
+        out=intelligence.generate('content',brief,docs,{'platform':platform,'tone':tone})
         text,post=planner_content.extract(out['text']);maker=out['model']
     else:
         text=planner_content.script(biz,d);post=f'{d["topic"]}。围绕{biz["product"]}分享实际经验。{biz["action"]}。';maker='本地规则'
     with db(True) as c:
+        if documents.blocked(c,brief,platform,tone,text,post):fail(documents.RESTRICTED)
+        if mode=='model' and not documents.references_current(c,docs,out,None,'content'):
+            fail('引用资料已变化，请重新生成。',409)
         cur=day_access(c,u,i)
         if cur['revision']!=d['revision'] or cur['work'] not in ('planned','failed'):fail('生成过程中日历已变化，请重试。',409)
         c.execute("UPDATE creative_days SET script=?,post=?,work='planned',error='',revision=revision+1,updated=? WHERE id=?",
