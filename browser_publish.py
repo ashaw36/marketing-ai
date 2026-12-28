@@ -24,7 +24,6 @@ from store import admin, allrows, clean, db, fail, get, log, now, number, one
 
 router = APIRouter(prefix="/api/browser-publish")
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-RUN_STATES = ("planned", "running", "posted", "needs_manual", "failed", "cancelled")
 PLATFORMS: dict[str, dict[str, Any]] = {
     "抖音": {
         "key": "douyin",
@@ -90,6 +89,26 @@ def migrate(c):
     cols = {row['name'] for row in c.execute('PRAGMA table_info(browser_publish_runs)')}
     if 'planner' not in cols:
         c.execute("ALTER TABLE browser_publish_runs ADD COLUMN planner TEXT NOT NULL DEFAULT 'rules'")
+    # A pre-fix writeback could leave an attempted run attached to a pending
+    # or queued job. Never let the worker resend it after restart/restore.
+    note = "浏览器执行记录待核实，请先核对平台作品，勿重复提交"
+    c.execute("""UPDATE jobs SET status='uncertain',result=? WHERE kind='publish'
+                 AND status IN ('pending','manual','queued','sending') AND id IN
+                 (SELECT job FROM browser_publish_runs WHERE confirmed=1 OR state='running')""", (note,))
+    c.execute("""UPDATE browser_publish_steps SET state='uncertain', detail=?
+                 WHERE state='running' AND run IN
+                 (SELECT id FROM browser_publish_runs WHERE state='running')""", (note,))
+    c.execute("""UPDATE browser_publish_runs SET state='uncertain',detail=?,updated=?
+                 WHERE state='running'""", (note, now()))
+    c.execute("""UPDATE browser_publish_runs SET state='cancelled',detail='主任务已变更',updated=?
+                 WHERE state='planned' AND job NOT IN
+                 (SELECT id FROM jobs WHERE status IN ('pending','manual') AND tries=0)""", (now(),))
+
+
+def retire_plan(c, job_id):
+    """Use the caller's review transaction so route changes invalidate previews."""
+    c.execute("""UPDATE browser_publish_runs SET state='cancelled',updated=?,detail='主任务已变更'
+                 WHERE job=? AND state='planned'""", (now(), job_id))
 
 
 def profile_root() -> Path:
@@ -128,6 +147,8 @@ def _profile(c, account: int, u: dict[str, Any]) -> dict[str, Any]:
         fail("该账号尚未登记本机浏览器资料", 404)
     if not _visible_profile(u, row):
         fail("没有该账号的浏览器资料权限", 403)
+    if not row["enabled"] or not get(c, "users", row["owner"])["active"]:
+        fail("该浏览器资料或所属成员已停用", 409)
     platform_for(row["channel"])
     return row
 
@@ -140,8 +161,8 @@ def _job(c, job_id: int, u: dict[str, Any]) -> dict[str, Any]:
         fail("没有该发布任务权限", 403)
     if row["kind"] != "publish" or not row["video_id"]:
         fail("浏览器发布需要已完成的发布任务和成片")
-    if row["status"] not in ("pending", "manual", "queued", "uncertain"):
-        fail("当前任务状态不允许建立浏览器发布计划", 409)
+    if row["status"] not in ("pending", "manual") or row["tries"]:
+        fail("仅未投递的待审批或待人工任务可使用浏览器计划", 409)
     return row
 
 
@@ -200,7 +221,7 @@ def model_plan(job: dict[str, Any], platform: dict[str, Any]) -> tuple[list[dict
             raise ValueError
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.I)
         proposed = json.loads(text)
-        return validate_plan(proposed, platform, int(job["video_id"])), "model"
+        return _checked_actions(proposed, job, platform), "model"
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError):
         return fallback, "rules"
 
@@ -230,6 +251,20 @@ def validate_plan(plan: Any, platform: dict[str, Any], video_id: int) -> list[di
     return out
 
 
+def _checked_actions(plan, job, platform):
+    """A planner can reorder the two form fields, never change the approved copy."""
+    actions = validate_plan(plan, platform, job["video_id"])
+    expected = make_actions(job, platform)
+    swapped = [*expected[:2], expected[3], expected[2], *expected[4:]]
+    if actions != expected and actions != swapped:
+        raise ValueError("发布计划步骤或内容与审核任务不符")
+    return actions
+
+
+def _live_enabled():
+    return os.getenv("FLOW_PREVIEW") != "1" and os.getenv("BROWSER_PUBLISH_LIVE") == "1"
+
+
 @router.get("")
 def overview(u=Depends(current)):
     with db() as c:
@@ -237,15 +272,26 @@ def overview(u=Depends(current)):
             a.channel,a.name account_name,a.remote_id FROM browser_publish_profiles p
             JOIN accounts a ON a.id=p.account WHERE p.owner=? OR ? ORDER BY p.id DESC""", u["id"], u["role"] == "admin")
         runs = allrows(c, """SELECT r.id,r.job,r.profile,r.state,r.detail,r.screenshot,r.confirmed,r.created,r.updated,
-            j.title,j.status,r.planner,a.channel,a.name account_name FROM browser_publish_runs r
+            j.title,j.status,j.due,j.tries,r.planner,a.channel,a.name account_name,
+            (p.enabled AND p.account=j.account AND j.due<=? AND j.status='manual' AND j.tries=0
+             AND r.state='planned' AND r.confirmed=0) AS ready FROM browser_publish_runs r
             JOIN jobs j ON j.id=r.job JOIN browser_publish_profiles p ON p.id=r.profile
-            JOIN accounts a ON a.id=j.account WHERE r.creator=? OR ? ORDER BY r.updated DESC LIMIT 100""", u["id"], u["role"] == "admin")
+            JOIN accounts a ON a.id=j.account WHERE r.creator=? OR ? ORDER BY r.updated DESC LIMIT 100""", now(), u["id"], u["role"] == "admin")
         for row in rows:
             row["platform"] = platform_for(row["channel"])
             row["has_browser_profile"] = profile_dir(row).exists()
             row.pop("profile_name", None)
-        return {"platforms": PLATFORMS, "profiles": rows, "runs": runs,
-                "live": os.getenv("BROWSER_PUBLISH_LIVE", "0") == "1"}
+        accounts = []
+        if u["role"] == "admin":
+            # Browser registration supports four platforms. Direct token
+            # bindings in /publishing are intentionally Douyin-only.
+            slots = ",".join("?" for _ in PLATFORMS)
+            accounts = allrows(c, f"""SELECT a.id,a.name,a.channel FROM accounts a
+                WHERE a.channel IN ({slots}) AND NOT EXISTS
+                (SELECT 1 FROM browser_publish_profiles p WHERE p.account=a.id)
+                ORDER BY a.id""", *PLATFORMS)
+        return {"platforms": PLATFORMS, "profiles": rows, "runs": runs, "accounts": accounts,
+                "live": _live_enabled()}
 
 
 @router.post("/profiles")
@@ -282,17 +328,20 @@ def create_plan(b: dict, u=Depends(current)):
     if planner == "model":
         plan, planner = model_plan(job, platform)
     else:
-        plan, planner = validate_plan(b.get("plan", make_actions(job, platform)), platform, job["video_id"]), "rules"
+        plan = b.get("plan", make_actions(job, platform))
     with db(True) as c:
         # Re-read the account and job before insertion in case an admin changed
         # the route while a remote model was planning.
         job = _job(c, job_id, u)
         profile = _profile(c, job["account"], u)
         platform = platform_for(job["channel"])
-        plan = validate_plan(plan, platform, job["video_id"])
+        try:
+            plan = _checked_actions(plan, job, platform)
+        except (TypeError, ValueError):
+            fail("计划必须使用审核任务中的成片、标题和正文，且只能提交一次")
         existing = one(c, "SELECT * FROM browser_publish_runs WHERE job=? AND profile=?", job_id, profile["id"])
-        if existing and existing["state"] in ("planned", "running", "posted"):
-            fail("该任务已有浏览器发布计划", 409)
+        if existing and (existing["state"] != "cancelled" or existing["confirmed"]):
+            fail("该任务已有计划或执行记录，请先核实状态", 409)
         if existing:
             c.execute("DELETE FROM browser_publish_runs WHERE id=?", (existing["id"],))
         run = c.execute("""INSERT INTO browser_publish_runs(job,profile,creator,plan,state,planner,created,updated)
@@ -303,34 +352,93 @@ def create_plan(b: dict, u=Depends(current)):
                             "warning": "不要读取、请求或输出浏览器 Cookie。发布前必须人工确认。"}}
 
 
+def _verify_delivery(c, run, job, u):
+    import delivery
+    if not _live_enabled():
+        fail("当前仅预览，不能执行发布", 409)
+    if job["kind"] != "publish" or not job["video_id"] or job["due"] > now():
+        fail("发布任务未到期或成片无效", 409)
+    profile = _profile(c, job["account"], u)
+    if profile["id"] != run["profile"] or profile["profile_name"] != run["profile_name"]:
+        fail("发布账号或浏览器资料已变化，请重新核对", 409)
+    if get(c, "videos", job["video_id"])["status"] != "done":
+        fail("发布成片未就绪", 409)
+    if not get(c, "users", u["id"])["active"]:
+        fail("执行成员已停用", 409)
+    delivery.verify_job(c, job)
+    try:
+        return _checked_actions(json.loads(run["plan"]), job, platform_for(profile["channel"]))
+    except (TypeError, ValueError):
+        fail("当前计划与审核任务不匹配，请重新核对", 409)
+
+
+def _check_before_submit(run, u):
+    # Preparing the page can take minutes. Recheck rights at the final
+    # boundary without holding a database write lock over external I/O.
+    with db() as c:
+        job = get(c, "jobs", run["job"])
+        current_run = get(c, "browser_publish_runs", run["id"])
+        if (job["status"] != "sending" or job["tries"] != 1 or
+                current_run["state"] != "running" or not current_run["confirmed"]):
+            fail("执行状态已变化，停止提交", 409)
+        _verify_delivery(c, run, job, u)
+
+
 @router.post("/runs/{run_id}/execute")
 def execute(run_id: int, b: dict, u=Depends(current)):
     admin(u)
     if b.get("confirmed") is not True:
         fail("真正执行浏览器发布前需要明确确认", 409)
-    if os.getenv("BROWSER_PUBLISH_LIVE", "0") != "1":
-        fail("浏览器发布处于预览模式。设置 BROWSER_PUBLISH_LIVE=1 后才能执行", 503)
+    if not _live_enabled():
+        fail("浏览器发布处于预览模式，不能执行", 503)
     with db(True) as c:
-        run = one(c, "SELECT r.*,p.profile_name,p.account,p.owner,j.video_id,j.title,j.body,j.status,a.channel FROM browser_publish_runs r JOIN browser_publish_profiles p ON p.id=r.profile JOIN jobs j ON j.id=r.job JOIN accounts a ON a.id=p.account WHERE r.id=?", number(run_id))
+        run_id = number(run_id)
+        run = one(c, """SELECT r.*,p.profile_name,j.video_id,a.channel FROM browser_publish_runs r
+                  JOIN browser_publish_profiles p ON p.id=r.profile JOIN jobs j ON j.id=r.job
+                  JOIN accounts a ON a.id=j.account WHERE r.id=?""", run_id)
         if not run:
             fail("浏览器发布任务不存在", 404)
-        if run["state"] not in ("planned", "needs_manual", "failed"):
-            fail("当前浏览器发布任务不可执行", 409)
-        plan = validate_plan(json.loads(run["plan"]), platform_for(run["channel"]), run["video_id"])
+        if run["state"] != "planned" or run["confirmed"]:
+            fail("当前计划已失效或已执行，不能重复提交", 409)
+        job = _job(c, run["job"], u)
+        if job["status"] != "manual":
+            fail("请先在矩阵发布中审核并转人工处理。直连和网关排期不能同时执行浏览器发布", 409)
+        plan = _verify_delivery(c, run, job, u)
+        # Claim the SAME durable job used by delivery.tick. The write
+        # transaction serializes cancellation, approval and competing requests.
+        if not c.execute("""UPDATE jobs SET status='sending',tries=tries+1,result='浏览器执行中'
+                            WHERE id=? AND status='manual' AND due<=? AND tries=0""",
+                         (job["id"], now())).rowcount:
+            fail("发布状态已变化，停止提交", 409)
         c.execute("UPDATE browser_publish_runs SET state='running',confirmed=1,detail='',updated=? WHERE id=?", (now(), run_id))
-        c.execute("INSERT INTO browser_publish_steps(run,step,state,created) VALUES(?,?,?,?)", (run_id, "start", "running", now()))
+        start_id = c.execute("INSERT INTO browser_publish_steps(run,step,state,created) VALUES(?,?,?,?)",
+                             (run_id, "start", "running", now())).lastrowid
+        log(c, u, "确认浏览器执行", run_id)
     try:
         result = asyncio.run(_run_browser(run, plan, u))
+        state = result["state"]
+        if state not in ("posted", "needs_manual", "failed", "uncertain"):
+            raise ValueError("unknown browser result")
+        detail = clean(result.get("detail"), 500)
+        screenshot = clean(result.get("screenshot"), 300)
     except Exception as exc:
-        result = {"state": "failed", "detail": "浏览器发布异常，请人工检查账号状态。"}
+        state, detail, screenshot = "uncertain", "浏览器执行中断，结果未知。", ""
         # Exception details can contain platform data or paths. Keep them out
         # of the user-facing database and logs.
         _record_step(run_id, "execute", "failed", type(exc).__name__)
+    # Even a successful click is not a platform receipt. Require explicit
+    # reconciliation through the existing complete/archive workflow.
+    note = "浏览器发布待核实，请先查平台，勿重复提交。" + detail
     with db(True) as c:
-        c.execute("UPDATE browser_publish_runs SET state=?,detail=?,screenshot=?,updated=? WHERE id=?", (result["state"], clean(result.get("detail", ""), 500), clean(result.get("screenshot", ""), 300), now(), run_id))
-        c.execute("UPDATE browser_publish_steps SET state=?,detail=? WHERE run=? AND step='start'", (result["state"], clean(result.get("detail", ""), 500)))
+        if not c.execute("""UPDATE browser_publish_runs SET state=?,detail=?,screenshot=?,updated=?
+                            WHERE id=? AND state='running'""", (state, detail, screenshot, now(), run_id)).rowcount:
+            fail("浏览器状态已由其他操作更新，请核实平台结果", 409)
+        c.execute("UPDATE browser_publish_steps SET state=?,detail=? WHERE id=?", (state, detail, start_id))
+        c.execute("""UPDATE browser_publish_steps SET state=?,detail=?
+                     WHERE run=? AND state='running'""", (state, detail, run_id))
+        c.execute("UPDATE jobs SET status='uncertain',result=? WHERE id=? AND status='sending'", (note, run["job"]))
         log(c, u, "执行浏览器发布", run_id)
-    return {"id": run_id, **result}
+    return {"id": run_id, "state": state, "detail": note}
 
 
 @router.post("/runs/{run_id}/cancel")
@@ -340,8 +448,8 @@ def cancel(run_id: int, u=Depends(current)):
         row = one(c, "SELECT * FROM browser_publish_runs WHERE id=?", number(run_id))
         if not row:
             fail("浏览器发布任务不存在", 404)
-        if row["state"] == "running":
-            fail("任务正在执行，需等待浏览器结束", 409)
+        if row["state"] != "planned" or row["confirmed"]:
+            fail("只能取消尚未执行的计划，已执行任务请核实平台结果", 409)
         c.execute("UPDATE browser_publish_runs SET state='cancelled',updated=? WHERE id=?", (now(), run_id))
         log(c, u, "取消浏览器发布计划", run_id)
     return {"ok": True}
@@ -350,6 +458,9 @@ def cancel(run_id: int, u=Depends(current)):
 def _record_step(run_id: int, step: str, state: str, detail: str = ""):
     try:
         with db(True) as c:
+            if state == "done" and c.execute("""UPDATE browser_publish_steps SET state='done'
+                    WHERE run=? AND step=? AND state='running'""", (run_id, step)).rowcount:
+                return
             c.execute("INSERT INTO browser_publish_steps(run,step,state,detail,created) VALUES(?,?,?,?,?)", (run_id, step, state, clean(detail, 500), now()))
     except Exception:
         pass
@@ -384,7 +495,7 @@ async def _run_browser(run: dict[str, Any], plan: list[dict[str, Any]], u: dict[
                     if any(x in body for x in ("验证码", "滑块", "安全验证", "登录过期", "扫码登录", "请先登录", "未登录", "登录")):
                         screenshot = str(pdir / f"challenge-{run['id']}.png")
                         await page.screenshot(path=screenshot, full_page=False)
-                        return {"state": "needs_manual", "detail": "平台要求登录或安全验证，请在浏览器中人工完成后重试。", "screenshot": screenshot}
+                        return {"state": "needs_manual", "detail": "平台要求人工验证，请先核实本次提交状态。", "screenshot": screenshot}
                 elif action == "upload_video":
                     await page.locator("input[type=file]").first.set_input_files(str(video_path(run["video_id"])))
                 elif action == "fill_title":
@@ -399,6 +510,7 @@ async def _run_browser(run: dict[str, Any], plan: list[dict[str, Any]], u: dict[
                     candidates = page.get_by_role("button", name=re.compile("发布|发表|提交"))
                     if await candidates.count() == 0:
                         return {"state": "needs_manual", "detail": "已完成页面准备，但没有找到稳定的发布按钮，请人工检查。", "screenshot": screenshot}
+                    _check_before_submit(run, u)
                     await candidates.first.click()
                 _record_step(run["id"], action, "done")
             return {"state": "posted", "detail": "已执行发布按钮，请到平台核对公开状态。", "screenshot": screenshot}
@@ -408,7 +520,7 @@ async def _run_browser(run: dict[str, Any], plan: list[dict[str, Any]], u: dict[
                 await page.screenshot(path=screenshot, full_page=False)
             except Exception:
                 screenshot = ""
-            return {"state": "needs_manual", "detail": "平台页面结构或登录状态发生变化，请人工检查后重试。", "screenshot": screenshot}
+            return {"state": "uncertain", "detail": "平台操作超时，请核实作品状态。", "screenshot": screenshot}
         finally:
             await context.close()
 

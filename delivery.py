@@ -147,6 +147,9 @@ def review(b:dict,u=Depends(current)):
                     status,msg='queued','等待到期提交'
                 else:status,msg='manual','等待人工执行'
             c.execute('UPDATE jobs SET status=?,result=? WHERE id=?',(status,msg,i))
+            if release.LEVEL>=9 and j['kind']=='publish' and status!='manual':
+                import browser_publish
+                browser_publish.retire_plan(c,j['id'])
             if j['lead'] and status=='completed':
                 kind='人工核实' if j['status']=='uncertain' else '已人工回复'
                 event(c,j['lead'],u['name'],kind,j['body']+'\n'+msg)
@@ -222,6 +225,9 @@ async def webhook(request:Request):
         if not c.execute('INSERT OR IGNORE INTO receipts VALUES(?,?)',(receipt,now())).rowcount:return {'duplicate':True}
         j=one(c,'SELECT * FROM jobs WHERE key=?',clean(b.get('job_id'),64,True))
         if not j or not j['tries']:fail('未找到渠道请求',404)
+        if release.LEVEL>=9 and j['kind']=='publish' and one(c,
+                "SELECT 1 FROM browser_publish_runs WHERE job=? AND confirmed=1",j['id']):
+            fail('浏览器发布需要人工核实，不能用网关回执确认',409)
         if kind in ('delivered','failed'):
             if j['status'] not in ('sending','accepted','uncertain'):fail('回执状态冲突',409)
             c.execute('UPDATE jobs SET status=?,result=? WHERE id=?',(kind,msg[:500] or '渠道确认成功',j['id']))

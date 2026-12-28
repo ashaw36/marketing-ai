@@ -140,7 +140,8 @@ def run(page, url):
         el('.access [name=name]').fill('测试主管')
         el('.access [name=password]').fill(secrets.token_urlsafe(16))
         el('.access form button').click()
-        expect(el('.hero')).to_be_visible()
+        # First login includes password hashing and the initial dashboard query.
+        expect(el('.hero')).to_be_visible(timeout=30000)
 
     def prospect():
         navigate('prospect')
@@ -224,13 +225,37 @@ def run(page, url):
         el('[data-geo=write]').click()
         expect(el('[name=prompt]')).to_have_value(re.compile('如何找到'))
 
+    def publishing():
+        created = {}
+        for channel in ('抖音','小红书','视频号','快手','短信'):
+            r = page.request.post(url+'/api/accounts',headers={'X-Flow':'1'},
+                                  data={'channel':channel,'name':'测试'+channel,'remote_id':'demo-'+channel})
+            assert r.ok, r.status
+            created[channel] = str(r.json()['id'])
+        navigate('publishing')
+        form = el('[data-browser-profile]')
+        expect(form.locator('option')).to_have_count(5)
+        for channel in ('抖音','小红书','视频号','快手'):
+            form.locator('select').select_option(label=channel+' · 测试'+channel)
+            expect(form.locator('select')).to_have_value(created[channel])
+        expect(el('.jw-publishing form[data-id]')).to_have_count(1)
+        expect(el('.jw-publishing form[data-id]')).to_have_attribute('data-id',created['抖音'])
+        form.locator('input').fill('demo-ks')
+        form.locator('button').click()
+        expect(form.locator('option')).to_have_count(4)
+        expect(form.locator('select')).not_to_contain_text('快手')
+        expect(el('.jw-publishing')).to_contain_text('快手 · 测试快手')
+        expect(el('[data-browser-run]')).to_have_count(0)
+        fit('publishing')
+
     def load_only(name):
         navigate(name)
         fit(name)
 
     register()
     tests = [('prospect', prospect), ('geo', geo)]
-    for name in ('avatars','projects','services','nurture','documents','publishing'):
+    tests.append(('publishing', publishing))
+    for name in ('avatars','projects','services','nurture','documents'):
         tests.append((name, lambda page_name=name: load_only(page_name)))
     for name, test in tests:
         before = len(errors)

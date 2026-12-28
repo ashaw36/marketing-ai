@@ -114,7 +114,11 @@ def update_member(i:int,b:dict,u=Depends(current)):
             admin(u)
             if i==u['id']:fail('不能停用当前账号')
             c.execute('UPDATE users SET active=? WHERE id=?',(int(bool(b['active'])),i))
-            if not b['active']:c.execute("UPDATE jobs SET status='cancelled',result='成员停用' WHERE creator=? AND status IN ('pending','queued','manual')",(i,))
+            if not b['active']:
+                c.execute("UPDATE jobs SET status='cancelled',result='成员停用' WHERE creator=? AND status IN ('pending','queued','manual')",(i,))
+                if release.LEVEL>=9:
+                    c.execute("""UPDATE browser_publish_runs SET state='cancelled',detail='成员已停用',updated=?
+                        WHERE state='planned' AND job IN (SELECT id FROM jobs WHERE creator=? AND status='cancelled')""",(now(),i))
         if 'password' in b:
             if i==u['id']:
                 try:hasher.verify(r['password'],clean(b.get('old'),128,True))
