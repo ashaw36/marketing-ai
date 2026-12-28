@@ -40,8 +40,15 @@ def destination():
     return endpoint+' '+model
 
 
+def _model_options(raw):
+    # Route metadata belongs to the editor, never to the model or keyword checks.
+    options = json.loads(raw)
+    options.pop('editor', None)
+    return options
+
+
 def insert(c, u, kind, prompt, opts):
-    if documents.blocked(c,prompt,*json.loads(opts).values()):fail(documents.RESTRICTED)
+    if documents.blocked(c,prompt,*_model_options(opts).values()):fail(documents.RESTRICTED)
     count = one(c, f"SELECT count(*) n,sum(author=?) mine FROM generations WHERE status IN {ACTIVE}",u['id'])
     if count['n']>=32 or (count['mine'] or 0)>=6:
         fail('生成队列已满，请稍后再试。',429)
@@ -62,6 +69,8 @@ def submit(b:dict,u=Depends(current)):
     if not isinstance(options,dict):
         fail('请检查生成选项。')
     opts = {k:clean(options.get(k),120) for k in ('platform','tone')}
+    if kind=='content' and options.get('editor')=='writing':
+        opts['editor']='writing'
     with db(True) as c:
         return insert(c,u,kind,prompt,json.dumps(opts,ensure_ascii=False))
 
@@ -124,7 +133,7 @@ def run_task(row,stop):
     if not active(i):
         raise RuntimeError('任务已取消或成员已停用。')
     with db() as c:
-        opts = json.loads(row['opts'])
+        opts = _model_options(row['opts'])
         if documents.blocked(c,row['prompt'],*opts.values()):raise RuntimeError(documents.RESTRICTED)
         row['documents'] = documents.for_usage(c,None,row['kind'])
     args = (row['kind'],row['prompt'],row['documents'],opts)
@@ -189,7 +198,7 @@ def tick(stop):
     with db(True) as c:
         if result:
             answer = json.loads(result)
-            if documents.blocked(c,row['prompt'],*json.loads(row['opts']).values(),answer.get('text','')):
+            if documents.blocked(c,row['prompt'],*_model_options(row['opts']).values(),answer.get('text','')):
                 result,msg = None,documents.RESTRICTED
             elif not documents.references_current(c,row.get('documents',[]),answer,None,row['kind']):
                 result,msg = None,'引用资料已变化，请重新生成。'

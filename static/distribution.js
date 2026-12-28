@@ -476,7 +476,7 @@ export async function distribution(root,ctx) {
     const a = b.dataset.dist
     if (a==='close-dialog') return dialog.close()
     if (a==='confirm') return
-    if (a==='write') return go('create',{kind:contact?'campaign':'content'})
+    if (a==='write') return go('writing',{kind:contact?'campaign':'content',draft:{title:title.value,body:body.value}})
     if (a==='accounts') return go('settings',{tab:'accounts'})
     if (a==='leads') return go('leads',selectedCustomer ? {id:selectedCustomer.id} : {})
     if (a==='video') return go('video')

@@ -11,6 +11,14 @@ function section(s,heading){
  return match?match[1].trim():''
 }
 function heading(text){return (section(text,'标题')||text.trim().split('\n')[0]||'未命名文稿').slice(0,100)}
+function videoParts(text){
+ // Saved one-click scripts have a publishing section but may lack the spoken heading.
+ return {script:section(text,'口播')||text.split('【发布文案】')[0].trim(),body:section(text,'发布文案')}
+}
+export function openDraft(go,item){
+ if(Object.hasOwn(configs,item.kind))return go('writing',{kind:item.kind,draft:item})
+ return go('library',{id:item.id})
+}
 function send(kind,text,title,go){
  if(!text.trim())return
  if(kind==='campaign')go('campaign',{title,body:text})
@@ -30,13 +38,16 @@ export function writing(root,ctx){
  const {params,api,icons,icon,go,esc,toast,field,model}=ctx
  const kind=Object.hasOwn(configs,params.kind)?params.kind:'content'
  const [label,hint,verb,pic,description]=configs[kind]
- if(!jobs.has(kind))jobs.set(kind,{prompt:'',platform:'视频号',tone:'专业可信',result:'',sources:[]})
- if(params.prompt && !jobs.get(kind)?.busy){
-  jobs.set(kind,{prompt:String(params.prompt).slice(0,10000),platform:params.platform||'视频号',tone:'专业可信',result:'',sources:[]})
- }
+ const blank={prompt:'',platform:'视频号',tone:'专业可信',result:'',title:'',sources:[]}
  if(params.loaded?.result){
   const t=params.loaded
-  jobs.set(kind,{prompt:t.prompt,...t.options,result:t.result.text,model:t.result.model,sources:t.result.sources,title:heading(t.result.text)})
+  jobs.set(kind,{...blank,prompt:t.prompt,...t.options,result:t.result.text,model:t.result.model,sources:t.result.sources,title:heading(t.result.text)})
+ }else if(params.draft||params.prompt||params.fresh){
+  const draft=params.draft||{}
+  jobs.set(kind,{...blank,prompt:String(params.prompt||'').slice(0,10000),platform:params.platform||blank.platform,
+    title:draft.title||'',result:draft.body||'',model:'手动编辑',sources:draft.sources||[]})
+ }else if(!jobs.has(kind)){
+  jobs.set(kind,blank)
  }
  const job=jobs.get(kind)
  let timer
@@ -59,9 +70,9 @@ export function writing(root,ctx){
    const count=()=>{result.querySelector('.quiet').textContent='已等待 '+Math.round((Date.now()-job.time)/1000)+' 秒'}
    count();timer=setInterval(count,1000);icons();return
   }
-  if(!job.result){
+  if(!job.result&&!job.title&&!job.editing){
    result.innerHTML='<div class="row between"><h3>生成结果</h3><span class="tag gray">可编辑</span></div><div class="empty-flow"><div class="s-icon">'+icon('file-pen-line')+'</div><strong>从你的真实业务出发</strong><p>填入'+label+'，生成第一稿。<br>也可以直接写稿，继续制作或排期。</p><button class="btn" type="button">手动写稿</button></div>'
-   result.querySelector('button').onclick=()=>{job.result=' ';job.model='手动编辑';draw();result.querySelector('textarea').focus()}
+   result.querySelector('button').onclick=()=>{job.editing=true;job.model='手动编辑';draw();result.querySelector('textarea').focus()}
    icons();return
   }
   result.innerHTML='<div class="row between"><h3>编辑文稿</h3><span class="tag">'+esc(job.model)+'</span></div>'+
@@ -78,7 +89,7 @@ export function writing(root,ctx){
   icons()
  }
  job.draw=draw
- root.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>go('create',{kind:b.dataset.k}))
+ root.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>go('writing',{kind:b.dataset.k}))
  form.oninput=()=>Object.assign(job,Object.fromEntries(new FormData(form)))
  form.onsubmit=async e=>{
   e.preventDefault();if(job.busy)return
@@ -87,7 +98,9 @@ export function writing(root,ctx){
   if(job.result.trim()&&!confirm('生成新稿后将替换当前编辑内容，是否继续？'))return
   job.time=Date.now();job.busy=true;draw()
   try{
-   const {id}=await api('/generations',{method:'POST',body:{kind,prompt:job.prompt,options:{platform:job.platform,tone:job.tone}}})
+   const options={platform:job.platform,tone:job.tone}
+   if(kind==='content')options.editor='writing'
+   const {id}=await api('/generations',{method:'POST',body:{kind,prompt:job.prompt,options}})
    const r=await waitForJob(api,id)
    Object.assign(job,{result:r.text,model:r.model,sources:r.sources,title:heading(r.text)})
    toast(labels[kind]+'已生成，请核对内容')
@@ -102,24 +115,26 @@ export function writing(root,ctx){
    b.disabled=true
    try{await api('/drafts',{method:'POST',body:{kind,title,body:text}});toast('已保存至我的文稿')}
    catch(err){toast(err.message,'error')}finally{b.disabled=false}
-  }else if(b.dataset.op==='compose')go('create',{title,script:section(text,'口播')||text,body:section(text,'发布文案')})
+  }else if(b.dataset.op==='compose')go('create',{title,...videoParts(text),prompt:job.prompt,platform:job.platform,sources:job.sources})
   else if(b.dataset.op==='send')send(kind,text,title,go)
-  else if(b.dataset.op==='presenter')go('avatars',{title,script:section(text,'口播')||text})
-  else if(b.dataset.op==='video')go('video',{title,script:section(text,'口播')||text})
+  else if(b.dataset.op==='presenter')go('avatars',{title,script:videoParts(text).script})
+  else if(b.dataset.op==='video')go('video',{title,script:videoParts(text).script})
   else saveFile(title,text)
  }
  draw()
  return ()=>{clearInterval(timer);if(job.draw===draw)job.draw=null}
 }
-export async function library(root,{release,user,api,icons,icon,go,esc,toast,fmt,jump}){
+export async function library(root,{release,user,api,icons,icon,go,esc,toast,fmt,jump,params}){
  const items=await api('/drafts')
- let selected=items[0],filter=''
+ let selected=items.find(x=>x.id===params?.id)||items[0],filter=''
  function paint(){
   const filtered=items.filter(x=>(x.title+x.body+(labels[x.kind]||'')).toLowerCase().includes(filter.toLowerCase()))
   if(!filtered.includes(selected))selected=filtered[0]
-  root.innerHTML='<div class="split"><section class="card pad stack"><div class="row between"><h3>已保存 · '+items.length+'</h3>'+jump('create','新建文稿','plus',{},'s-link')+'</div><input type="search" value="'+esc(filter)+'" placeholder="搜索文稿标题或正文" aria-label="搜索文稿"><div style="max-height:65vh;overflow:auto">'+(filtered.map(x=>'<button class="t-row" data-id="'+x.id+'" style="padding:12px 7px;'+(selected===x?'background:#eff7f2;border-radius:8px':'')+'"><div class="summary"><div class="ellipsis"><strong>'+esc(x.title)+'</strong></div><span class="quiet">'+esc(labels[x.kind]||'文稿')+' · '+fmt(x.created)+'</span></div>'+icon('chevron-right')+'</button>').join('')||'<div class="empty-flow">暂无符合条件的文稿</div>')+'</div></section>'+
-  (selected?'<section class="card pad stack"><div class="row between"><span class="tag">'+esc(labels[selected.kind])+'</span><button class="flat danger" data-act="delete">'+icon('trash-2')+'删除</button></div><input maxlength="100" aria-label="文稿标题" id="dt" value="'+esc(selected.title)+'"><textarea class="writing" maxlength="40000">'+esc(selected.body)+'</textarea><div class="row"><button class="btn primary" data-act="save">另存新稿</button><button class="btn" data-act="txt">导出 TXT</button>'+
-  (['hr','legal','call'].includes(selected.kind)?'':(release>=8?'<button class="btn" data-act="compose">智能成片</button>':'')+(release>=7&&user.role==='admin'?'<button class="btn" data-act="presenter">数字人口播</button>':'')+'<button class="btn" data-act="video">制作视频</button><button class="btn" data-act="send">'+(selected.kind==='campaign'?'创建触达':'发布排期')+'</button>')+'</div></section>':'<div class="card empty-flow">'+icon('files')+'<strong>保存后随时继续</strong>这里仅展示你的个人文稿。'+jump('create','创建内容','sparkles')+'</div>')+'</div>'
+  root.innerHTML='<div class="split"><section class="card pad stack"><div class="row between"><h3>已保存 · '+items.length+'</h3>'+jump('writing','新建文稿','plus',{fresh:true},'s-link')+'</div><input type="search" value="'+esc(filter)+'" placeholder="搜索文稿标题或正文" aria-label="搜索文稿"><div style="max-height:65vh;overflow:auto">'+(filtered.map(x=>'<button class="t-row" data-id="'+x.id+'" style="padding:12px 7px;'+(selected===x?'background:#eff7f2;border-radius:8px':'')+'"><div class="summary"><div class="ellipsis"><strong>'+esc(x.title)+'</strong></div><span class="quiet">'+esc(labels[x.kind]||'文稿')+' · '+fmt(x.created)+'</span></div>'+icon('chevron-right')+'</button>').join('')||'<div class="empty-flow">暂无符合条件的文稿</div>')+'</div></section>'+
+  (selected?'<section class="card pad stack"><div class="row between"><span class="tag">'+esc(labels[selected.kind])+'</span><button class="flat danger" data-act="delete">'+icon('trash-2')+'删除</button></div><input maxlength="100" aria-label="文稿标题" id="dt" value="'+esc(selected.title)+'"><textarea class="writing" maxlength="40000">'+esc(selected.body)+'</textarea><div class="row">'+
+  (Object.hasOwn(configs,selected.kind)?'<button class="btn" data-act="write">继续创作</button>':'')+
+  '<button class="btn primary" data-act="save">另存新稿</button><button class="btn" data-act="txt">导出 TXT</button>'+
+  (['hr','legal','call'].includes(selected.kind)?'':(release>=8?'<button class="btn" data-act="compose">智能成片</button>':'')+(release>=7&&user.role==='admin'?'<button class="btn" data-act="presenter">数字人口播</button>':'')+'<button class="btn" data-act="video">制作视频</button><button class="btn" data-act="send">'+(selected.kind==='campaign'?'创建触达':'发布排期')+'</button>')+'</div></section>':'<div class="card empty-flow">'+icon('files')+'<strong>保存后随时继续</strong>这里仅展示你的个人文稿。'+jump('writing','创建内容','sparkles',{fresh:true})+'</div>')+'</div>'
   const search=root.querySelector('input')
   search.oninput=()=>{filter=search.value;paint();let next=root.querySelector('input');next.focus();next.setSelectionRange(filter.length,filter.length)}
   icons()
@@ -133,9 +148,10 @@ export async function library(root,{release,user,api,icons,icon,go,esc,toast,fmt
   try{
    switch(b.dataset.act){
     case 'txt':return saveFile(title,txt)
-    case 'compose':return go('create',{title,script:section(txt,'口播')||txt,body:section(txt,'发布文案')})
-    case 'presenter':return go('avatars',{title,script:section(txt,'口播')||txt})
-    case 'video':return go('video',{title,script:section(txt,'口播')||txt})
+    case 'write':return openDraft(go,{...selected,title,body:txt})
+    case 'compose':return go('create',{title,...videoParts(txt)})
+    case 'presenter':return go('avatars',{title,script:videoParts(txt).script})
+    case 'video':return go('video',{title,script:videoParts(txt).script})
     case 'send':return send(selected.kind,txt,title,go)
     case 'save':b.disabled=true;await api('/drafts',{method:'POST',body:{kind:selected.kind,title,body:txt}});toast('已保存新稿');return go('library')
     case 'delete':if(confirm('确认删除这份文稿？')){await api('/drafts/'+selected.id,{method:'DELETE'});items.splice(items.indexOf(selected),1);paint();toast('已删除')}

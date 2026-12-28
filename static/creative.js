@@ -1,4 +1,4 @@
-import {writing,sourceList} from './work.js'
+import {writing,sourceList,openDraft} from './work.js'
 import {waitForJob} from './queue.js'
 const cap=(value,max)=>String(value??'').slice(0,max)
 const clean=value=>String(value??'').trim()
@@ -10,8 +10,8 @@ export function create(root,ctx){
  const loaded=ctx.params.loaded?.result||null
  const loadedText=String(loaded?.text||loaded?.result||'')
  const part=(name)=>{const m=loadedText.match(new RegExp('【'+name+'】\\s*([\\s\\S]*?)(?=【(?:标题|口播|分镜|发布文案)】|$)'));return m?m[1].trim():''}
- let busy=false,stage=loaded?'script':'brief',prompt=String(ctx.params.product||ctx.params.prompt||ctx.params.loaded?.prompt||''),title=String(ctx.params.title||part('标题')||''),script=String(ctx.params.script||part('口播')||loadedText),body=part('发布文案')||'',kind='content',timer,job=0,fit=360
- let sources=loaded?.sources||[]
+ let busy=false,stage=loaded||ctx.params.script?'script':'brief',prompt=String(ctx.params.product||ctx.params.prompt||ctx.params.loaded?.prompt||''),title=String(ctx.params.title||part('标题')||''),script=String(ctx.params.script||part('口播')||loadedText),body=String(ctx.params.body??part('发布文案')),kind='content',timer,job=0,fit=360
+ let sources=loaded?.sources||ctx.params.sources||[]
  const escape=ctx.esc
  root.innerHTML=`<div class="jw-creative stack">
   <section class="card pad stack"><div class="row between"><div><div class="eyebrow">CONTENT STUDIO · 从业务到发布成片</div><h2>AI 内容创作</h2><p class="hint">先讲清业务与目标，再确认脚本，最后制作成片与安排审核。</p></div><button class="btn" data-nav="planner">内容日历</button></div>
@@ -26,7 +26,16 @@ export function create(root,ctx){
   </form><aside class="card pad stack"><h3>已有素材</h3><div class="muted">给脚本做参考或下一步匹配镜头。素材默认留在本机，可在素材库补分类和标签。</div><div data-assets class="jw-pick"></div><button class="btn" data-nav="assets">整理素材库</button></aside></div>
   <section class="card pad stack" data-script></section></section><p class="quiet">制作或发布均需要人审核。系统不会自动向四个平台上传或公开内容。</p></div>`
  const $=s=>root.querySelector(s),all=s=>[...root.querySelectorAll(s)], selected=()=>all('[data-use]:checked').map(x=>Number(x.dataset.use))
- for(const b of all('[data-nav]'))b.onclick=()=>ctx.go(b.dataset.nav,{product:prompt,title,script,assets:selected()})
+ const platform=ctx.params.loaded?.options?.platform||ctx.params.platform
+ if([...$('#jw-platform').options].some(option=>option.value===platform))$('#jw-platform').value=platform
+ for(const b of all('[data-nav]'))b.onclick=()=>{
+  const product=$('#jw-product').value
+  if(b.dataset.nav==='writing'){
+   const draft=title||script||body?{title,body:script+(body?'\n\n【发布文案】\n'+body:''),sources}:null
+   return ctx.go('writing',{prompt:product,platform:$('#jw-platform').value,draft})
+  }
+  ctx.go(b.dataset.nav,{product,title,script,assets:selected()})
+ }
  async function loadAssets(){
   try{let data=await ctx.api('/remix');let rows=data.assets.filter(x=>x.kind!=='audio').slice(0,12)
    $('[data-assets]').innerHTML=rows.length?rows.map(a=>'<label class="jw-asset"><input data-use="'+Number(a.id)+'" type="checkbox" '+(ctx.params.assets?.includes(a.id)?'checked':'')+'><span>'+ (a.kind==='image'?'图片':a.kind==='video'?'视频':'音频') +' · '+escape(a.name)+'<small>'+(a.analysis?.category||'待分类')+(a.analysis?.quality!=null?' · 质量 '+a.analysis.quality:' · 可分析场景与旁白')+'</small></span></label>').join(''):'<p class="hint">还没有媒体素材。先进入素材库上传你有权使用的图片或视频。</p>'
@@ -97,7 +106,7 @@ export async function works(root,ctx){
   const j=e.target.closest('[data-send]');if(j){let video=Number(j.dataset.send);ctx.go('publish',{kind:'publish',title:videos.find(x=>x.id===video)?.title||'',body:videos.find(x=>x.id===video)?.script||'',video_id:video});return}
   const p=e.target.closest('[data-project]');if(p){ctx.go('projects');return}
   const p2=e.target.closest('[data-editmix]');if(p2){let pr=projects.find(x=>x.id===Number(p2.dataset.editmix));ctx.go('remix',{project:pr});return}
-  const d=e.target.closest('[data-draft]');if(d){let item=drafts.find(x=>x.id===Number(d.dataset.draft));ctx.go('create',{title:item.title,product:item.body});return}
+  const d=e.target.closest('[data-draft]');if(d){const item=drafts.find(x=>x.id===Number(d.dataset.draft));if(item)openDraft(ctx.go,item);return}
  }
  for(const f of filters)f.onclick=()=>{tab=f.dataset.kind;draw()}
  for(const b of root.querySelectorAll('[data-nav]'))b.onclick=()=>ctx.go(b.dataset.nav)

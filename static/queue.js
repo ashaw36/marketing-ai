@@ -2,7 +2,7 @@ const names={content:'短视频脚本',benchmark:'对标分析',geo:'GEO 问答'
 const status={waiting:'排队中',running:'生成中',failed:'失败',cancelled:'已取消',done:'已完成'}
 export function queue(root,{api,esc,go,icons,jump,fmt,toast}){
  let timer,locked=false
- root.innerHTML='<div class="stack"><section class="card pad stack"><div class="row between"><h2>我的生成任务</h2>'+jump('create','新建创作','plus',{},'btn primary')+'</div>'+
+ root.innerHTML='<div class="stack"><section class="card pad stack"><div class="row between"><h2>我的生成任务</h2><div class="row">'+jump('writing','新建文稿','plus',{fresh:true})+jump('create','一键成片','clapperboard',{},'btn primary')+'</div></div>'+
  '<p class="hint">创作任务在后台继续运行，可以刷新或关闭页面。已结束任务保留 7 天，重要内容请存入文稿库。此处显示最近 100 条。</p>'+
  '<div data-jobs aria-live="polite"></div></section></div>'
  const list=root.querySelector('[data-jobs]')
@@ -32,7 +32,8 @@ export function queue(root,{api,esc,go,icons,jump,fmt,toast}){
    try{
      if(action==='open'){
        const task=await api('/generations/'+gid)
-       if(root.isConnected)go('create',{kind:task.kind,loaded:task})
+       const editor=task.kind==='content'&&task.options?.editor!=='writing'?'create':'writing'
+       if(root.isConnected)go(editor,{kind:task.kind,loaded:task})
        return
      }
      await api('/generations/'+gid+'/'+action,{method:'POST'})
