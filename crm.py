@@ -1,10 +1,13 @@
 """Lead ownership, imports, conversations and follow-up tasks."""
 import re
+import unicodedata
+import json
+import release
 from fastapi import APIRouter, Depends, UploadFile
 from fastapi.responses import Response
 import acquisition
 import crm_plus as extra
-from intelligence import score_lead
+from intelligence import score_lead, _STOP
 from sales_assist import intent_for_update
 from store import *
 from security import current
@@ -16,25 +19,66 @@ def sanitize(b):
     r={k:clean(b.get(k),6000 if k=='note' else 300) for k in fields}
     r['source']=r['source'] or '手工录入'
     if not any(r[k] for k in ('name','company','phone','channel_id','note')): fail('缺少客户信息')
-    r['phone']=re.sub(r'[\s()（）-]','',r['phone'])
-    if r['phone'].startswith('+86') and len(r['phone'])==14:r['phone']=r['phone'][3:]
+    r['phone']=extra.normalize_phone(r['phone'])
     r['score'],r['reason']=score_lead(r['note'])
     return r
 
-def duplicate(c,r,exclude=0):
+def _matches(c,r,exclude=0):
+    matches=set()
     for k in ('phone','channel_id'):
-        if r[k] and '*' not in r[k] and one(c,f'SELECT id FROM leads WHERE {k}=? COLLATE NOCASE AND id!=?',r[k],exclude):return True
-        if r[k] and '*' not in r[k] and one(c, """SELECT 1 FROM crm_identities
-                WHERE target=? COLLATE NOCASE AND channel!='微信客服' AND lead!=?""", r[k],exclude):
-            return True
-    return not r['phone'] and not r['channel_id'] and one(c,'SELECT id FROM leads WHERE id!=? AND name=? AND company=? AND note=? AND city=?',exclude,r['name'],r['company'],r['note'],r['city'])
+        if not r[k] or '*' in r[k]:continue
+        hits=allrows(c, f"""SELECT id FROM leads WHERE {k}=? COLLATE NOCASE AND id!=?
+                UNION SELECT lead FROM crm_identities WHERE target=? COLLATE NOCASE
+                AND channel!='微信客服' AND lead!=? LIMIT 2""", r[k],exclude,r[k],exclude)
+        matches.update(row['id'] for row in hits)
+        if k=='channel_id' and release.LEVEL>=10:
+            matches.update(row['lead'] for row in extra.wechat_matches(c,r[k],exclude))
+    if not r['phone'] and not r['channel_id']:
+        hits=allrows(c,"""SELECT id FROM leads WHERE id!=? AND name=? AND company=? AND note=?
+                          AND city=? LIMIT 2""",exclude,r['name'],r['company'],r['note'],r['city'])
+        matches.update(row['id'] for row in hits)
+    return matches
+
+def duplicate(c,r,exclude=0):
+    return bool(_matches(c,r,exclude))
+
+def find_duplicate(c,r,exclude=0):
+    """Ambiguous matches never reveal an arbitrary lead. Caller must check ownership."""
+    matches=_matches(c,r,exclude)
+    return next(iter(matches)) if len(matches)==1 else None
+
+def remember_source(c,i,source):
+    if release.LEVEL<10:return False
+    return c.execute('INSERT OR IGNORE INTO crm_sources(lead,source,created) VALUES(?,?,?)',
+                     (i,source,now())).rowcount
+
+def requested_stop(body):
+    text=unicodedata.normalize('NFKC',body)
+    return bool(_STOP.search(text) or _STOP.search(re.sub(r'\s+','',text)))
+
+def import_refusal(c,u,i,r,existing=False):
+    if not requested_stop(r['note']):return
+    proof=f"{r['source']} · 导入内容含拒绝联系或退订指令"
+    extra.deny_all(c,i,proof)
+    c.execute("UPDATE leads SET score=0,reason='客户已退订',version=version+? WHERE id=?",(int(existing),i))
+    event(c,i,u['name'],'拒绝联系',proof)
+    log(c,u,'导入时登记拒联',i)
 
 def add(c,u,r,user,auto=False):
-    if duplicate(c,r):return None
+    matches=_matches(c,r)
+    if matches:
+        if len(matches)==1:
+            old=get(c,'leads',next(iter(matches)))
+            if u['role']=='admin' or old['owner']==u['id']:
+                if r['source']!=old['source'] and remember_source(c,old['id'],r['source']):
+                    event(c,old['id'],u['name'],'补充来源',r['source'])
+                if old['permission']!='已拒绝':import_refusal(c,u,old['id'],r,existing=True)
+        return None
     if auto:user=extra.next_owner(c,user)
     i=c.execute('INSERT INTO leads(name,company,phone,channel_id,city,source,note,score,reason,owner,stage,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (*(r[k] for k in fields),r['score'],r['reason'],user,STAGES[0],now(),now())).lastrowid
     event(c,i,u['name'],'新建',r['source']+' · '+(r['note'] or '新线索'))
+    import_refusal(c,u,i,r)
     return i
 
 def visible(u,alias=''):
@@ -43,6 +87,8 @@ def visible(u,alias=''):
 @router.post('/search')
 def search(b:dict,u=Depends(current)):
     source=choice(b.get('source'),['company','social','amap','comments'])
+    if release.LEVEL>=10 and source in ('social','company'):
+        fail('企业和社媒检索已迁至获客任务，请从智能获客创建方案，以保留数据来源和授权限制',410)
     if source=='amap':
         import amap
         return amap.search(b,u)
@@ -59,11 +105,26 @@ def csv_response(rows):
 @router.get('/template')
 def template(u=Depends(current)):
     return csv_response([dict(name='示例联系人（请替换）',company='示例企业',phone='',city='成都',source='展会',note='下周希望安排演示',channel_id='')])
+
+def selection(ids):
+    raw=ids.split(',')
+    if len(raw)>1000 or any(not x.isascii() or not x.isdigit() for x in raw):
+        fail('请提供 1–1000 个客户编号')
+    return list(dict.fromkeys(number(x) for x in raw))
+
 @router.get('/export')
-def export(u=Depends(current)):
+def export(u=Depends(current),ids:str|None=None):
     scope,args=visible(u)
+    selected=selection(ids) if ids is not None else []
+    if selected:
+        scope+=' AND id IN ('+','.join('?' for _ in selected)+')'
+        args.extend(selected)
     with db(True) as c:
         items=allrows(c,'SELECT * FROM leads WHERE '+scope,*args)
+        if selected and len(items)!=len(selected):fail('所选客户已变化或不可访问，请重新选择',403)
+        if release.LEVEL>=10:
+            import growth
+            growth.check_export(c,items)
         log(c,u,'导出线索',len(items))
     return csv_response(items)
 
@@ -86,6 +147,82 @@ def batch(b:dict,u=Depends(current)):
             ids.append(i)
         log(c,u,'导入线索',len(ids))
     return dict(added=len(ids),skipped=len(rows)-len(ids),ids=ids)
+
+BULK_ACTIONS={
+    'assign':'分配负责人','pool':'转入公海','segment':'分组与标签','follow':'新建跟进',
+    'visit':'新建拜访','customer':'转为正式客户','invalidate':'标记无效',
+    'restore':'恢复客户','deny':'拒绝联系',
+}
+
+@router.post('/crm/bulk')
+def bulk(b:dict,u=Depends(current)):
+    if release.LEVEL<10:fail('请先升级工作区',409)
+    action=choice(b.get('action'),list(BULK_ACTIONS))
+    rows=b.get('items')
+    if not isinstance(rows,list) or not 1<=len(rows)<=500:
+        fail('单次请选择 1–500 位客户')
+    versions={}
+    for row in rows:
+        if not isinstance(row,dict) or type(row.get('id')) is not int or type(row.get('version')) is not int:
+            fail('请提供客户编号和版本号')
+        i,v=number(row['id']),number(row['version'])
+        if versions.setdefault(i,v)!=v:fail('客户版本冲突，请刷新后重试',409)
+    if action in ('assign','pool'):admin(u)
+    if action=='segment':
+        group=clean(b.get('group_name'),40)
+        tags=b.get('tags',[])
+        if not isinstance(tags,list) or len(tags)>20:fail('最多 20 个标签')
+        tags=[clean(t,30,True) for t in tags]
+        if not group and not tags:fail('请填写分组或要追加的标签')
+    if action in ('invalidate','deny'):
+        proof=clean(b.get('proof'),500,True)
+    if action in ('follow','visit'):
+        title=('拜访 · ' if action=='visit' else '')+clean(b.get('title'),230,True)
+        due=number(b.get('due'),now()+1,4102444800)
+    task_ids=[]
+    with db(True) as c:
+        if action=='assign':
+            target=owner(c,u,number(b.get('owner')))
+            member=get(c,'users',target)['name']
+        for i,v in versions.items():
+            r=lead(c,u,i)
+            if r['version']!=v:fail('客户资料已变化，本次操作未执行，请刷新后重试',409)
+            message=BULK_ACTIONS[action]
+            if action=='pool':
+                extra.offer(c,i,u)
+                continue
+            if action=='assign':
+                if one(c,"SELECT 1 FROM jobs WHERE lead=? AND status='sending'",i):
+                    fail('仍有执行中的触达任务，请稍后再试')
+                if r['owner']!=target or one(c,'SELECT 1 FROM crm_pool WHERE lead=?',i):
+                    extra.transfer(c,i,target)
+                    c.execute('DELETE FROM crm_pool WHERE lead=?',(i,))
+                else:
+                    continue
+                message=member
+            elif action=='segment':
+                prior=one(c,'SELECT tags FROM crm_profiles WHERE lead=?',i)
+                data={'tags':list(dict.fromkeys((json.loads(prior['tags']) if prior else [])+tags))}
+                if group:data['group_name']=group
+                extra.profile(c,i,data,r['stage'])
+                message=' · '.join(t for t in [group,*tags] if t)
+            elif action in ('follow','visit'):
+                if (extra.invalid(c,i) or r['permission']=='已拒绝'
+                        or one(c,'SELECT 1 FROM crm_pool WHERE lead=?',i)):
+                    fail('所选客户中有无效、已拒绝联系或待领取的记录，请重新选择')
+                task_ids.append(task(c,title,r['owner'],due,i))
+                message=title
+            elif action=='deny':
+                extra.deny_all(c,i,proof)
+                message=proof
+            else:
+                if action=='invalidate':message=proof
+                extra.lifecycle(c,r,action,message)
+            if action!='assign':
+                c.execute('UPDATE leads SET version=version+1 WHERE id=?',(i,))
+            event(c,i,u['name'],BULK_ACTIONS[action],message)
+            log(c,u,BULK_ACTIONS[action],i)
+    return dict(count=len(versions),ids=list(versions),task_ids=task_ids)
 
 @router.get('/crm/routing')
 def routing(u=Depends(current)):
@@ -128,15 +265,35 @@ def identity(i:int,b:dict,u=Depends(current)):
 
 @router.get('/leads')
 def items(q:str='',stage:str='',high:bool=False,page:int=1,limit:int=30,permission:str='',assignee:int=0,
-          channel:str='',overdue:bool=False,pool:bool=False,u=Depends(current)):
+          channel:str='',overdue:bool=False,pool:bool=False,u=Depends(current),
+          ids:str|None=None,lifecycle:str='',source:str='',sort:str='updated'):
     clause,args=visible(u)
+    if release.LEVEL<10 and (source or lifecycle):fail('请先升级工作区',409)
+    if ids is not None:
+        selected=selection(ids)
+        clause+=' AND id IN ('+','.join('?' for _ in selected)+')'
+        args.extend(selected)
+    if lifecycle:
+        clause+=""" AND CASE
+            WHEN EXISTS(SELECT 1 FROM crm_lifecycle l WHERE l.lead=leads.id AND l.invalid_reason!='') THEN 'invalid'
+            WHEN stage='已成交' OR EXISTS(SELECT 1 FROM crm_lifecycle l WHERE l.lead=leads.id AND l.customer=1)
+            THEN 'customer' ELSE 'lead' END=?"""
+        args.append(choice(lifecycle,['customer','lead','invalid']))
+    if source:
+        clause+=""" AND (instr(lower(source),lower(?))>0 OR EXISTS(
+            SELECT 1 FROM crm_sources s WHERE s.lead=leads.id AND instr(lower(s.source),lower(?))>0))"""
+        args.extend([clean(source,300,True)]*2)
     if q:
         clause+=""" AND (instr(lower(name||company||phone||channel_id||note||city||source),lower(?))>0
                OR EXISTS (SELECT 1 FROM crm_profiles p WHERE p.lead=leads.id AND
                    instr(lower(p.group_name||p.tags||p.custom),lower(?))>0)
                OR EXISTS (SELECT 1 FROM crm_identities ci WHERE ci.lead=leads.id AND
-                   instr(lower(ci.target),lower(?))>0))"""
+                   instr(lower(ci.target),lower(?))>0)"""
         args.extend([clean(q,180)]*3)
+        if release.LEVEL>=10:
+            clause+=" OR EXISTS (SELECT 1 FROM crm_sources s WHERE s.lead=leads.id AND instr(lower(s.source),lower(?))>0)"
+            args.append(clean(q,180))
+        clause+=')'
     if high:clause+=' AND score>=70'
     if overdue:
         clause+=' AND EXISTS(SELECT 1 FROM tasks t WHERE t.lead=leads.id AND t.done=0 AND t.due<?)'
@@ -164,9 +321,10 @@ def items(q:str='',stage:str='',high:bool=False,page:int=1,limit:int=30,permissi
             args.append(val)
     page=number(page,1,1000000)
     limit=number(limit,1,500)
+    order=choice(sort,['updated','score','created'])
     with db() as c:
         total=one(c,'SELECT COUNT(*) n FROM leads WHERE '+clause,*args)['n']
-        rows=allrows(c,'SELECT * FROM leads WHERE '+clause+' ORDER BY updated DESC,id DESC LIMIT ? OFFSET ?',*args,limit,(page-1)*limit)
+        rows=allrows(c,'SELECT * FROM leads WHERE '+clause+f' ORDER BY {order} DESC,id DESC LIMIT ? OFFSET ?',*args,limit,(page-1)*limit)
         extra.enrich(c,rows)
         return dict(total=total,items=rows)
 
@@ -198,6 +356,7 @@ def change(i:int,b:dict,u=Depends(current)):
         if 'permission' in b:extra.legacy_consent(c,u,old,b)
         elif changed and old['permission']!='已拒绝':extra.refresh_summary(c,i)
         extra.profile(c,i,b,stage)
+        if r['source']!=old['source']:remember_source(c,i,old['source'])
         if user!=old['owner']:c.execute('DELETE FROM crm_pool WHERE lead=?',(i,))
         c.execute('UPDATE leads SET name=?,company=?,phone=?,channel_id=?,city=?,source=?,note=?,stage=?,owner=?,updated=?,version=version+1 WHERE id=?',
             (*(r[k] for k in fields),stage,user,now(),i))
@@ -224,10 +383,10 @@ def incoming(c,i,author,kind,body):
     event(c,i,author,kind,body)
     if kind in ('客户消息','来电','通话记录','短信回复'):
         score,reason=intent_for_update(c,i,body)
-        if re.search(r'退订|别再联系|不要再联系|拒绝营销|不要联系|请勿联系|^STOP$',body,re.I):
+        if requested_stop(body):
             extra.deny_all(c,i,'客户退订')
             score,reason=0,'客户已退订'
-        if score>=70 and r['score']<70 and r['permission']!='已拒绝':
+        if score>=70 and r['score']<70 and r['permission']!='已拒绝' and not extra.invalid(c,i):
             task(c,'高意向客户 · 确认需求并跟进',r['owner'],now()+3600,i)
         c.execute('UPDATE leads SET score=?,reason=?,version=version+1 WHERE id=?',(score,reason,i))
 

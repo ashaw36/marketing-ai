@@ -3,7 +3,9 @@ from fastapi import APIRouter,Depends,Request
 from fastapi.responses import FileResponse
 from store import *
 from security import current,throttle,digest
-from crm import incoming
+from crm import incoming, duplicate, requested_stop
+from acquisition import _ACCOUNT, _PHONE
+import crm_plus
 import sales_assist
 
 router=APIRouter()
@@ -23,6 +25,10 @@ def change_agent(i:int,b:dict,u=Depends(current)):
 @router.delete('/api/sales/agents/{i}')
 def delete_agent(i:int,u=Depends(current)):
     with db(True) as c:return sales_assist.remove_agent(c,u,i)
+
+@router.post('/api/sales/agents/{i}/simulate')
+def simulate(i:int,b:dict,u=Depends(current)):
+    with db(True) as c:return sales_assist.simulate(c,u,i,b)
 
 @router.put('/api/sales/site')
 def choose_site_agent(b:dict,u=Depends(current)):
@@ -77,13 +83,15 @@ def read(i:int,u=Depends(current)):
     with db(True) as c:
         x=by_id(c,u,i)
         if x['unread']:c.execute('UPDATE inbox SET unread=0 WHERE id=?',(i,))
-        return dict(**status(c,x),insight=sales_assist.insight(c,lead(c,u,x['lead'])))
+        return dict(**status(c,x),handoff=x['handoff_reason'],
+                    insight=sales_assist.insight(c,lead(c,u,x['lead'])))
 @router.put('/api/inbox/{i}')
 def takeover(i:int,b:dict,u=Depends(current)):
     with db(True) as c:
         by_id(c,u,i)
         if not isinstance(b.get('takeover'),bool):fail('请明确选择接待方式。')
-        c.execute('UPDATE inbox SET takeover=? WHERE id=?',(int(bool(b.get('takeover'))),i))
+        c.execute('UPDATE inbox SET takeover=?,handoff_reason=? WHERE id=?',
+                  (int(b['takeover']),'工作人员主动接管' if b['takeover'] else '',i))
         c.execute('DELETE FROM chat_topics WHERE thread=?',(i,))
         log(c,u,'切换人工接待',i)
     return {'ok':True}
@@ -107,6 +115,38 @@ def public(request:Request):
         tok=request.headers.get('X-Visitor')
         if tok and b['enabled']:b.update(status(c,by_visitor(c,tok)))
         return b
+
+def register_contact(c, lead_id, text):
+    """An unverified visitor cannot overwrite identity or join someone else's record."""
+    r = get(c,'leads',lead_id)
+    value = sales_assist.contact_text(text)
+    if (r['permission']!='待确认' or crm_plus.invalid(c,lead_id) or
+            requested_stop(value)):
+        return
+    phones = {crm_plus.normalize_phone(n) for n in _PHONE.findall(value)}
+    accounts = set(_ACCOUNT.findall(value))
+    if not phones and not accounts:
+        return
+    phone = next(iter(phones),'')
+    account = next(iter(accounts),'')
+    contacts = dict(phone=phone,channel_id=account)
+    if (len(phones)>1 or len(accounts)>1 or duplicate(c,contacts,lead_id)
+            or (phone and r['phone'] and r['phone']!=phone)
+            or (phone and one(c, """SELECT 1 FROM crm_identities WHERE lead=?
+                        AND channel IN ('短信','AI 外呼','人工电话') AND target!=?""",lead_id,phone))
+            or (account and r['channel_id']!=account and not r['channel_id'].startswith('访客-'))
+            or one(c, """SELECT 1 FROM crm_identities WHERE lead=? AND
+                   (permission!='待确认' OR verified OR (channel='微信' AND ?!='' AND target!=?))""",
+                   lead_id,account,account)):
+        event(c,lead_id,'系统','留资待核实','访客同意登记本次留言中的联系方式。资料可能重复或存在冲突，未自动写入，请人工核实。')
+        return
+    if account and not one(c,"SELECT 1 FROM crm_identities WHERE lead=? AND channel='微信'",lead_id):
+        crm_plus.set_identity(c,{'name':'官网访客'},r,dict(
+            channel='微信',target=account,permission='待确认',scope='仅处理本次咨询'))
+    c.execute('UPDATE leads SET phone=?,channel_id=? WHERE id=?',
+              (phone or r['phone'],account or r['channel_id'],lead_id))
+    event(c,lead_id,'官网访客','自愿留资','同意登记本条留言中的联系方式，仅处理本次咨询。身份待核实，未授予营销权限。')
+
 
 @router.post('/api/chat')
 def ask(request:Request,b:dict):
@@ -139,10 +179,12 @@ def ask(request:Request,b:dict):
         x=by_visitor(c,tok)
         msg(c,x,'visitor',text)
         incoming(c,x['lead'],'官网访客','客户消息',text)
+        if b.get('register_contact') is True:
+            register_contact(c,x['lead'],text)
         if not x['takeover']:
             answer=sales_assist.public_reply(c,x['id'],text)
             if not answer:
-                answer='已记录您的问题，等待工作人员接手。您可以在本页查看后续回复。'
+                answer=sales_assist.WAITING
                 c.execute('UPDATE inbox SET takeover=1 WHERE id=?',(x['id'],))
                 c.execute('DELETE FROM chat_topics WHERE thread=?',(x['id'],))
                 r=get(c,'leads',x['lead'])

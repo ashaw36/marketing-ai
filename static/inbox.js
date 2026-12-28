@@ -23,7 +23,7 @@ export function inbox(root, ctx) {
   const state = '<div class="row between jw-ib-toolbar"><div class="tabs-flow" aria-label="客服管理">'+
     '<button type="button" data-tab="messages">访客会话 <span data-badge></span></button>'+
     '<button type="button" data-tab="settings">接待与接入</button>'+
-    (admin?'<button type="button" data-tab="agents">销售智能体</button>':'')+'</div>'+
+    (admin?'<button type="button" data-tab="agents">AI 销售员工</button>':'')+'</div>'+
     '<div class="row"><span data-enabled></span><button type="button" class="btn sm" data-refresh>'+icon('refresh-cw')+'刷新</button></div></div>'
   root.innerHTML = '<div class="stack jw-ib">'+state+
     '<div class="notice-box warning" role="status" hidden data-warning></div>'+
@@ -58,7 +58,7 @@ export function inbox(root, ctx) {
       find('[data-off]').hidden = true
       if (next === 'agents' && admin && !loadedAgents) {
         loadedAgents = true
-        salesAgents(find('[data-page=agents]'), ctx)
+        salesAgents(find('[data-page=agents]'), {...ctx,showSettings:()=>showPage('settings')})
       }
     } else {
       find('[data-off]').hidden = !info || info.enabled
@@ -146,7 +146,7 @@ export function inbox(root, ctx) {
     item.takeover = current.takeover
     renderList()
     find('[data-name]').textContent = label(item)
-    find('[data-state]').textContent = current.takeover ? '人工接待中' : '自动接待中'
+    find('[data-state]').textContent = current.takeover ? '人工接待中'+(current.handoff?' · '+current.handoff:'') : '自动接待中'
     find('[data-crm]').hidden = !item.lead
     const toggle = find('[data-switch]')
     const card = current.insight
@@ -154,7 +154,11 @@ export function inbox(root, ctx) {
     if (card) {
       find('[data-facts]').textContent = insightText(card) || '暂未提取到具体需求'
       find('[data-next]').textContent = '下一步 · '+card.suggestion
-      find('.jw-ib-facts summary').textContent = '沟通摘要 · '+Number(card.count)+' 条客户原话 · 仅内部可见'
+      const facts = find('.jw-ib-facts')
+      if(current.takeover && facts.dataset.mode!=='staff')facts.open=true
+      facts.dataset.mode=current.takeover?'staff':'auto'
+      facts.querySelector('summary').textContent = '沟通摘要 · 意向 '+Number(card.score)+' 分 · '+
+        Number(card.count)+' 条客户原话'+(card.employee?' · '+card.employee:'')+' · 仅内部可见'
     }
     toggle.disabled = pending
     toggle.textContent = current.takeover ? '恢复自动接待' : '人工接管'
@@ -246,7 +250,7 @@ export function inbox(root, ctx) {
       '<div class="line-flow"></div><div class="stack thin"><h3>助手人设</h3><p class="hint copy-text" data-agent></p>'+
       '<div class="row"><button type="button" class="s-link" data-knowledge>'+icon('book-open-text')+'维护知识库</button>'+
       '<button type="button" class="s-link" data-agent-link>'+icon('settings-2')+'助手设置</button>'+
-      (admin?'<button type="button" class="s-link" data-manage-agents>'+icon('bot')+'管理产品智能体</button>':'')+'</div></div>'+
+      (admin?'<button type="button" class="s-link" data-manage-agents>'+icon('bot')+'管理 AI 销售员工</button>':'')+'</div></div>'+
       '<p class="hint">接待前请核对对外口径。避免在可检索材料中放入个人资料、内部价格或未公开的合同。</p></section>'+
       '<section class="card pad stack"><div class="row between"><h3 class="row">'+icon('globe')+'官网接入</h3>'+
       '<a class="btn sm" target="_blank" rel="noopener noreferrer" href="'+esc(url)+'">'+icon('external-link')+'预览入口</a></div>'+

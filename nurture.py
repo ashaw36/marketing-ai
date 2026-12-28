@@ -87,6 +87,8 @@ def _plan(c, b):
 
 def _eligible(c, p, r, due):
     f=p['criteria']
+    if crm_plus.invalid(c,r['id']):
+        fail('客户已标记无效')
     if r['pooled'] or not r['seller_active'] or r['permission']=='已拒绝':
         fail('公海、负责人已停用或客户已退订')
     if (r['score']<f['minimum'] or (f['owner'] and f['owner']!=r['owner']) or
@@ -98,7 +100,7 @@ def _eligible(c, p, r, due):
         fail('未到复购期')
     if not p['channel']:
         return {}
-    target=crm_plus.resolve_target(c,r,p['channel'],due)
+    target=crm_plus.resolve_target(c,r,p['channel'],due,p['account'])
     return one(c,"""SELECT target, scope, expires, updated FROM crm_identities
                  WHERE lead=? AND channel=? AND target=?""",r['id'],p['channel'],target)
 
@@ -118,6 +120,23 @@ def preview(b:dict,u=Depends(current)):
     with db() as c:
         p=_plan(c,b)
         where,args=crm.visible(u,'l.')
+        if 'ids' in b:
+            ids=b['ids']
+            if not isinstance(ids,list) or not 1<=len(ids)<=MAX_BATCH or not p['account']:
+                fail('请指定回访账号并选择 1–200 位客户')
+            rows,excluded=[],[]
+            for i in dict.fromkeys(number(v) for v in ids):
+                r=_row(c,i)
+                if not r:fail('客户已删除，请重新选择',409)
+                check_owner(u,r['owner'])
+                try:
+                    grant=_eligible(c,p,r,p['starts'])
+                    _eligible(c,p,r,p['starts']+(p['rounds']-1)*p['days']*DAY)
+                except HTTPException as err:
+                    excluded.append(dict(id=i,name=_view(r,{})['name'],reason=err.detail))
+                else:
+                    rows.append(_view(r,grant))
+            return dict(items=rows,excluded=excluded,more=False)
         rows=[]
         for record in c.execute(BASE+' WHERE '+where+' ORDER BY l.id DESC',args):
             r=dict(record)
@@ -153,6 +172,8 @@ def create(b:dict,u=Depends(current)):
                 fail('名单已变化，请重新预览',409)
             check_owner(u,r['owner'])
             grant=_eligible(c,p,r,p['starts'])
+            if b.get('ids') is not None:
+                _eligible(c,p,r,p['starts']+(p['rounds']-1)*p['days']*DAY)
             anchor=one(c,'SELECT coalesce(max(id),0) n FROM events WHERE lead=?',lid)['n']
             c.execute("""INSERT INTO nurture_targets(plan,lead,owner,stage,anchor,won,consent,due)
                          VALUES(?,?,?,?,?,?,?,?)""",(i,lid,r['owner'],r['stage'],anchor,r['won_at'],

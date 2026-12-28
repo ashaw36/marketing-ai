@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException
 import acquisition
 import crm
 import crm_plus
-import intelligence
+import prospect_signals as signals
+import release
 from security import current, throttle
 from store import (admin, allrows, check_owner, choice, clean, db, event, fail, get,
                    lead, log, now, number, one, owner, STAGES)
@@ -50,6 +51,14 @@ def migrate(c):
         title TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, status TEXT NOT NULL,
         reviewer INTEGER REFERENCES users(id), reviewed INTEGER, note TEXT NOT NULL DEFAULT '',
         doc INTEGER REFERENCES docs(id) ON DELETE SET NULL)""")
+    for table, fields in {
+        'prospect_plans': {'industry': '', 'mode': 'keyword', 'target': '', 'intent_words': '[]', 'brief': '{}'},
+        'prospect_candidates': {'intent_hits': '[]'},
+    }.items():
+        existing = {r[1] for r in c.execute(f'PRAGMA table_info({table})')}
+        for field, default in fields.items():
+            if field not in existing:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT NOT NULL DEFAULT '{default}'")
     c.execute("UPDATE prospect_plans SET running=0 WHERE running!=0")
     c.execute("UPDATE prospect_queries SET outcome='服务中断' WHERE outcome='查询中'")
 
@@ -60,10 +69,11 @@ def encode(x):
 
 def configured():
     def has(*keys):
-        return all(os.getenv(key, '').strip() for key in keys)
+        return os.getenv('FLOW_PREVIEW') != '1' and all(os.getenv(key, '').strip() for key in keys)
     return dict(local=True, qcc=has('QCC_APP_KEY', 'QCC_SECRET_KEY'),
                 social=has('SOCIAL_SEARCH_URL', 'SOCIAL_SEARCH_TOKEN'),
-                company=has('COMPANY_SEARCH_URL', 'COMPANY_SEARCH_TOKEN'))
+                company=has('COMPANY_SEARCH_URL', 'COMPANY_SEARCH_TOKEN'),
+                model=has('AI_BASE_URL', 'AI_MODEL'))
 
 
 def quota(c):
@@ -74,7 +84,8 @@ def quota(c):
 
 
 def unpack(p):
-    p['keywords'] = json.loads(p['keywords'])
+    for field in ('keywords', 'intent_words', 'brief'):
+        p[field] = json.loads(p[field])
     p.pop('cursors', None)
     return p
 
@@ -91,7 +102,8 @@ def overview(u=Depends(current)):
     with db() as c:
         plans = allrows(c, """SELECT p.*, u.name creator,
           (SELECT count(*) FROM prospect_candidates WHERE plan=p.id) count
-          FROM prospect_plans p JOIN users u ON u.id=p.owner WHERE """+scope+" ORDER BY p.id DESC", *args)
+          FROM prospect_plans p JOIN users u ON u.id=p.owner WHERE
+          NOT (p.source='local' AND p.platform='高德地图' AND p.kind='business') AND ("""+scope+") ORDER BY p.id DESC", *args)
         return dict(plans=list(map(unpack, plans)), configured=configured(), quota=quota(c))
 
 
@@ -100,24 +112,31 @@ def suggest(b: dict, u=Depends(current)):
     txt = clean(b.get('need'), 240, True)
     region = clean(b.get('region'), 40)
     kind = choice(b.get('kind', 'comments'), KINDS)
-    if not region:
-        match = re.search(r'北京|上海|广州|深圳|杭州|成都|重庆|武汉|南京|西安|苏州|东莞|佛山|长沙|郑州|天津|厦门|青岛|宁波|合肥|福州|珠海|无锡|济南|昆明|南宁|沈阳|大连|南昌|贵阳|哈尔滨', txt)
-        if match:
-            region = match[0]
-    txt = txt.replace(region, '') if region else txt
-    parts = re.split(r'[\s、，,;；。！!？?和与或]+|以及|附近|意向|排除|面向|准备|需要|希望|采购|想买|提供|正在|有需求的|的', txt)
-    terms = []
-    for token in parts:
-        token = re.sub(r'^(?:请|帮我|我想|想要|想|寻找|找出|找|获取|筛选|一些|有|在|潜在|本地|市|做|对|关注|经营|要|拓展|开拓|一家|做)+', '', token)
-        token = re.sub(r'(?:老板|负责人|客户|人群|人|用户|商家|企业|公司|名单|线索|商机|感兴趣|需求)$', '', token)
-        if len(token) >= 2 and token[:32] not in terms:
-            terms.append(token[:32])
-    if not terms:
-        terms = [clean(b.get('need'), 240, True)[:32]]
-    joined = ' '.join(terms[:2])
-    more = [terms[0]+s for s in (['供应链', '商贸'] if kind == 'business' else [' 报价', ' 采购', ' 求推荐'])]
-    words = list(dict.fromkeys(terms[:4]+[joined]+more))[:6]
-    return dict(region=region, keywords=words)
+    use_model = b.get('use_model') is True
+    if use_model:
+        throttle(('prospect-plan', u['id']), 10, 60)
+    return signals.suggest(txt, region, clean(b.get('industry'), 80), kind, use_model)
+
+
+def social_target(mode, value):
+    if mode == 'keyword':
+        return ''
+    if mode == 'video':
+        from planner_references import public_url
+        uri = urlsplit(public_url(value))
+        if not uri.path.strip('/'):
+            fail('请填写包含作品路径的视频分享链接')
+        return uri._replace(query='', fragment='').geturl()
+    account = clean(value, 160, True)
+    if re.search(r'[\s/?#\\:]', account):
+        fail('请填写平台账号 ID，勿粘贴网页或登录信息')
+    return account
+
+
+def check_account(c, platform, target):
+    if platform not in ('抖音', '快手', '视频号', '小红书') or not one(
+            c, 'SELECT id FROM accounts WHERE channel=? AND remote_id=?', platform, target):
+        fail('请先在账号管理中登记该平台的自有账号')
 
 
 @router.post('/plans')
@@ -127,15 +146,23 @@ def create(b: dict, u=Depends(current)):
     kind = choice(clean(b.get('kind')), KINDS)
     if source != 'local' and (kind == 'business') != (source in ('qcc', 'company')):
         fail('请为当前数据源选择匹配的检索类型')
-    platform = clean(b.get('platform'), 40, source == 'social')
+    platform = clean(b.get('platform'), 40, source == 'social') if kind != 'business' else ''
     region = clean(b.get('region'), 40)
-    words = b.get('keywords')
-    if not isinstance(words, list) or not 1 <= len(words) <= 6:
-        fail('请保留 1 至 6 个关键词')
-    words = list(dict.fromkeys(clean(w, 80, True) for w in words))
+    industry = clean(b.get('industry'), 80) if kind == 'business' else ''
+    mode = choice(clean(b.get('mode', 'keyword')), signals.MODES)
+    if mode != 'keyword' and kind != 'comments':
+        fail('指定社媒目标请使用评论或咨询记录')
+    target = social_target(mode, b.get('target'))
+    words = signals.word_list(b.get('keywords', []), 6, 80, required=not target)
+    intent = signals.word_list(b.get('intent_words', []), 20, 40) if kind == 'comments' and mode != 'followers' else []
+    brief = signals.brief(b.get('brief', {}))
     with db(True) as c:
-        i = c.execute("""INSERT INTO prospect_plans(owner,need,source,platform,region,kind,keywords,created)
-                        VALUES(?,?,?,?,?,?,?,?)""", (u['id'], need, source, platform, region, kind, encode(words), now())).lastrowid
+        if source == 'social' and mode == 'own':
+            check_account(c, platform, target)
+        i = c.execute("""INSERT INTO prospect_plans(owner,need,source,platform,region,kind,keywords,created,
+                         industry,mode,target,intent_words,brief) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (u['id'], need, source, platform, region, kind, encode(words), now(),
+                       industry, mode, target, encode(intent), encode(brief))).lastrowid
         log(c, u, '保存商机方案', i)
     return {'id': i}
 
@@ -157,7 +184,7 @@ def qcc(p, word, page):
     stamp = str(now())
     # This digest is mandated by the QCC OpenAPI request header contract.
     digest = hashlib.md5((key+stamp+os.environ['QCC_SECRET_KEY'].strip()).encode()).hexdigest().upper()
-    term = ' '.join(filter(None, [p['region'], word]))
+    term = ' '.join(filter(None, [p['region'], p.get('industry'), word]))
     response = acquisition._query('GET', 'https://api.qichacha.com/FuzzySearch/GetList', '企查查',
         headers={'Timespan': stamp, 'Token': digest},
         params={'key': key, 'searchKey': term, 'pageIndex': page, 'pageSize': 10})
@@ -189,7 +216,7 @@ def request_page(p, word, page, incremental):
     if p['source'] == 'qcc':
         return qcc(p, word, page)
     if p['source'] == 'company':
-        return acquisition.search('company', p['region'], word, page), None, None
+        return acquisition.search('company', p['region'], word, page, industry=p.get('industry', '')), None, None
     url = os.environ['SOCIAL_SEARCH_URL'].strip()
     try:
         target = httpx.URL(url)
@@ -199,15 +226,80 @@ def request_page(p, word, page, incremental):
         fail('社媒接口需要合法的 HTTPS 地址')
     payload = dict(region=p['region'], keyword=word, page=page, page_size=20,
                    kind=p['kind'], platform=p['platform'])
+    targeted = p['mode'] != 'keyword'
+    if targeted:
+        payload.update(mode=p['mode'], target=p['target'], keyword='', keywords=json.loads(p['keywords']))
+    if p['mode'] == 'own':
+        payload['types'] = ['comment', 'message', 'form']
+    if p['mode'] == 'followers':
+        payload['types'] = ['follower']
+    if p['intent_words'] != '[]':
+        payload['intent_words'] = json.loads(p['intent_words'])
     if incremental:
         payload['cursor'] = json.loads(p['cursors']).get(word, '')
     result = acquisition._query('POST', url, '授权社媒', json=payload,
         headers={'Authorization': 'Bearer '+os.environ['SOCIAL_SEARCH_TOKEN'].strip()})
+    if targeted and (result.get('mode') != p['mode'] or result.get('target') != p['target']):
+        fail('社媒服务未确认获客方式与目标，请检查授权和服务协议', 502)
     rows = result.get('items')
     if not isinstance(rows, list) or len(rows) > 20 or not all(isinstance(r, dict) for r in rows):
         fail('授权社媒接口每页应返回不超过 20 条记录', 502)
+    if p['kind'] == 'comments' and p['mode'] != 'followers':
+        rows = flatten_comments(rows)
     cursor = clean(result.get('next_cursor'), 512) if incremental else ''
     return rows, cursor, None
+
+
+def flatten_comments(rows):
+    """A bridge may return individual comments or a work with its comment list."""
+    items = []
+    for row in rows:
+        if 'comments' not in row:
+            items.append(row)
+            continue
+        thread = acquisition._text(row.get('external_id') or row.get('id'))
+        comments = row['comments']
+        if not thread or not isinstance(comments, list) or len(comments) > 20:
+            fail('作品缺少编号或评论列表格式有误', 502)
+        for comment in comments:
+            if not isinstance(comment, dict):
+                fail('评论格式有误', 502)
+            item = dict(comment, thread_id=thread, type='comment')
+            item.setdefault('url', row.get('url'))
+            if row.get('can_export') is False:
+                item['can_export'] = False
+            items.append(item)
+    if len(items) > 20:
+        fail('每页作品下的评论合计不能超过 20 条', 502)
+    return items
+
+
+def social_record(p, item):
+    default = 'follower' if p['mode'] == 'followers' else 'work' if p['kind'] == 'works' else 'comment'
+    allowed = ['comment', 'message', 'form'] if p['mode'] == 'own' else [default]
+    row = dict(item, type=choice(clean(item.get('type', default)), allowed))
+    if row['type'] == 'follower' and not row.get('channel_id'):
+        fail('粉丝记录需要稳定的平台账号', 502)
+    # Only an authorized feed may supply retainable contact details. A public
+    # comment, a follow, or the presence of a phone number is not permission.
+    if row.get('can_store_contact') is not True:
+        def normalized(value):
+            return re.sub(r'[\u200b-\u200f\u2060\ufeff]', '',
+                          unicodedata.normalize('NFKC', acquisition._text(value)))
+        private = {normalized(row.pop(k, None)) for k in ('phone', 'wechat')}
+        refs = ('channel_id', 'external_id', 'id', 'thread_id', 'url')
+        for k in ('name', 'company', 'note', 'text', 'title', 'city', *refs):
+            if not row.get(k):
+                continue
+            text = normalized(row[k])
+            safe = acquisition._ACCOUNT.sub('［微信号已隐藏］', acquisition._PHONE.sub('［电话已隐藏］', text))
+            for value in private:
+                if 4 <= len(value) <= 80:
+                    safe = re.sub(re.escape(value), '［已隐藏］', safe, flags=re.I)
+            row[k] = '' if k in refs and safe != text else safe
+        row.pop('consent_proof', None)
+        row['consent'] = False
+    return row
 
 
 def fingerprint(parts):
@@ -219,11 +311,25 @@ def prepare(p, item, keyword, page):
         fail('记录格式错误')
     incoming = {k: acquisition._text(item.get(k)) for k in crm.fields}
     incoming['note'] = incoming['note'] or clean(item.get('text'), 6000) or clean(item.get('title'), 6000)
+    wechat = ''
+    if p['kind'] == 'comments' and p.get('mode') != 'followers' and (
+            p['source'] == 'local' or item.get('can_store_contact') is True):
+        normalized = unicodedata.normalize('NFKC', incoming['note'])
+        phone = acquisition._PHONE.search(normalized)
+        account = acquisition._ACCOUNT.search(normalized)
+        incoming['phone'] = incoming['phone'] or (phone[0] if phone else '')
+        wechat = clean(item.get('wechat'), 80) or (account[1] if account else '')
+        if p['source'] == 'local':
+            incoming['channel_id'] = incoming['channel_id'] or wechat
+        elif wechat and not any(incoming[k] for k in ('name','company','phone','channel_id','note')):
+            incoming['note'] = '自愿留资，微信号待核实'
     source = p['platform'] or incoming['source'] or '离线整理'
     if p['source'] in ('company', 'qcc'):
         source = SOURCES[p['source']]
     incoming['source'] = source
     row = crm.sanitize(incoming)
+    if wechat:
+        row['wechat'] = wechat
     for field in ('score', 'reason'):
         row.pop(field)
     ref = clean(acquisition._text(item.get('external_id') or item.get('id')), 150)
@@ -245,35 +351,27 @@ def prepare(p, item, keyword, page):
         who = ref or fingerprint(row)
     else:
         # Display names may collide. Only group messages by an explicit account.
-        who = row['channel_id'] or ref or fingerprint(row)
+        who = row['channel_id'] or ref or wechat or fingerprint(row)
     identity = fingerprint([source, who, thread])
+    evidence = [ref, row['note']]
+    if p['source'] in ('company', 'social'):
+        evidence.extend([row['phone'], wechat])
+        evidence.extend(item.get(k) for k in ('type', 'can_store_contact', 'can_export', 'opt_out',
+                                              'consent', 'consent_proof', 'consent_scope', 'consent_expires'))
     turn = dict(ref=ref, url=url, keyword=keyword, page=page, text=row['note'], timestamp=now(),
-                key=fingerprint([ref, row['note']]))
+                key=fingerprint(evidence))
+    if p['source'] == 'social':
+        turn['type'] = item['type']
+        turn['opt_out'] = item.get('opt_out') is True
     return identity, row, turn
-
-
-def analyze(turns, kind, blocked):
-    if kind == 'business':
-        return 0, '企业登记资料，待人工判断', False
-    if kind == 'works':
-        return 0, '作者发布内容，待核对实际需求', False
-    if blocked or any(intelligence._STOP.search(re.sub(r'\s+', '', t['text'])) for t in turns):
-        return 0, '拒绝联系，不可转入客户', True
-    window = []
-    for t in reversed(turns[-12:]):
-        score, reason = intelligence.score_lead(t['text'])
-        if score < 10:
-            if not window:
-                return score, reason, False
-            break
-        window.append(t['text'])
-    score, reason = intelligence.score_lead('。'.join(reversed(window)))
-    return score, f'近 {len(window)} 条 · {reason}', False
 
 
 def collect(c, p, rows, keyword='', page=0):
     added = updated = 0
+    intent_words = json.loads(p.get('intent_words', '[]'))
     for item in rows:
+        if p['source'] == 'social':
+            item = social_record(p, item)
         identity, data, turn = prepare(p, item, keyword, page)
         old = one(c, 'SELECT * FROM prospect_candidates WHERE plan=? AND identity=?', p['id'], identity)
         turns = json.loads(old['turns']) if old else []
@@ -281,19 +379,24 @@ def collect(c, p, rows, keyword='', page=0):
             continue
         # Explicit opt-outs are sticky even when old messages leave the preview.
         turns = turns[-19:] + [turn]
-        score, reason, blocked = analyze(turns, p['kind'], old and old['blocked'])
+        score, reason, blocked, hits = signals.analyze(
+            turns, p['kind'], turn.get('opt_out') or (old and old['blocked']), p.get('mode', 'keyword'), intent_words)
         if old:
             prior = json.loads(old['data'])
-            data = {k: data[k] or prior[k] for k in data}
+            data = {k: data.get(k) or prior.get(k, '') for k in prior.keys() | data.keys()}
+            row_id = old['id']
             c.execute("""UPDATE prospect_candidates SET data=?,turns=?,score=?,reason=?,blocked=?,
-                         label='',reviewer=NULL,updated=?,version=version+1 WHERE id=?""",
-                      (encode(data), encode(turns), score, reason, blocked, now(), old['id']))
+                         intent_hits=?,label='',reviewer=NULL,updated=?,version=version+1 WHERE id=?""",
+                      (encode(data), encode(turns), score, reason, blocked, encode(hits), now(), row_id))
             updated += 1
         else:
-            c.execute("""INSERT INTO prospect_candidates(plan,identity,data,turns,score,reason,blocked,updated)
-                         VALUES(?,?,?,?,?,?,?,?)""", (p['id'], identity, encode(data), encode(turns), score,
-                                                        reason, blocked, now()))
+            row_id = c.execute("""INSERT INTO prospect_candidates(plan,identity,data,turns,score,reason,blocked,updated,intent_hits)
+                         VALUES(?,?,?,?,?,?,?,?,?)""", (p['id'], identity, encode(data), encode(turns), score,
+                                                        reason, blocked, now(), encode(hits))).lastrowid
             added += 1
+        if release.LEVEL >= 10:
+            import growth
+            growth.sync_inquiry(c, p, row_id, item)
     return dict(added=added, updated=updated, total=len(rows), skipped=len(rows)-added-updated)
 
 
@@ -302,6 +405,9 @@ def local(i: int, b: dict, u=Depends(current)):
     rows = b.get('rows')
     if rows is None:
         rows = acquisition.parse_comments(clean(b.get('text'), 200000, True))
+        for row in rows:
+            if row['name'].startswith('@'):
+                row['channel_id'] = row['name'][1:]
     if not isinstance(rows, list) or not 1 <= len(rows) <= 1000:
         fail('每次请整理 1 至 1000 条记录')
     with db(True) as c:
@@ -340,7 +446,9 @@ def run_plan(i, b, u, scheduled=False):
             return
         if p['source'] == 'local' or not configured()[p['source']]:
             fail('请先配置对应的数据授权，或选择离线整理', 503)
-        words = json.loads(p['keywords'])
+        if p['mode'] == 'own':
+            check_account(c, p['platform'], p['target'])
+        words = [p['mode']] if p['target'] else json.loads(p['keywords'])
         if keyword:
             words = [choice(keyword, words)]
         if len(words) > quota(c)['remaining']:
@@ -420,7 +528,7 @@ def worker(stop):
 @router.get('/plans/{i}')
 def details(i: int, page: int = 1, q: str = '', mode: str = '', u=Depends(current)):
     filters = {'': '1', 'hot': 'score>=70', 'new': "label='' AND imported=0", 'yes': "label='有效'",
-               'no': "label='无效'", 'imported': 'imported=1', 'blocked': 'blocked=1',
+               'no': "label='无效'", 'imported': 'imported=1', 'blocked': 'blocked=1', 'matched': "intent_hits!='[]'",
                'errors': "(label='有效' AND score<70) OR (label='无效' AND score>=70)"}
     clause = 'plan=? AND ('+filters[choice(mode, filters)]+')'
     args = [i]
@@ -435,11 +543,13 @@ def details(i: int, page: int = 1, q: str = '', mode: str = '', u=Depends(curren
         for r in items:
             r['data'] = json.loads(r['data'])
             r['turns'] = json.loads(r['turns'])
+            r['intent_hits'] = json.loads(r['intent_hits'])
             for t in r['turns']:
                 del t['key']
             if r['lead'] and u['role'] != 'admin' and get(c, 'leads', r['lead'])['owner'] != u['id']:
                 r['lead'] = None
         stats = one(c, """SELECT count(*) n, count(*) FILTER(WHERE score>=70) hot,
+            count(*) FILTER(WHERE intent_hits!='[]') matched,
             count(*) FILTER(WHERE label='有效' AND score>=70) tp, count(*) FILTER(WHERE label='无效' AND score>=70) fp,
             count(*) FILTER(WHERE label='有效' AND score<70) fn, count(*) FILTER(WHERE label='无效' AND score<70) tn
             FROM prospect_candidates WHERE plan=?""", i)
@@ -464,6 +574,10 @@ def review(i: int, b: dict, u=Depends(current)):
             if r['plan'] != i or r['version'] != ref.get('version'):
                 fail('商机记录已变化，请重新核对', 409)
             if action != '入库':
+                if release.LEVEL>=10 and action=='无效':
+                    c.execute("""UPDATE jobs SET status='cancelled',result='原商机标记无效'
+                        WHERE id=(SELECT job FROM growth_marks WHERE candidate=?) AND status IN ('pending','manual','queued')""",(r['id'],))
+                    c.execute("UPDATE growth_marks SET draft='' WHERE candidate=?",(r['id'],))
                 if action == '有效' and r['blocked']:
                     rejected += 1
                     continue
@@ -474,6 +588,12 @@ def review(i: int, b: dict, u=Depends(current)):
                 continue
             if r['blocked'] or r['label'] != '有效':
                 fail('请先标注有效，拒绝联系的记录不可入库')
+            if release.LEVEL >= 10:
+                import growth
+                new = growth.import_candidate(c,r,p,u,owner(c,u,b.get('owner')),b)
+                if new:
+                    added.append(new)
+                continue
             data = json.loads(r['data'])
             turns = json.loads(r['turns'])
             data['note'] = '\n'.join(dict.fromkeys(t['text'] for t in turns))[-6000:]

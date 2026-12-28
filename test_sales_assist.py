@@ -64,6 +64,21 @@ class SalesAssistTests(unittest.TestCase):
         self.assertIn('79 元',output['text'])
         self.assertNotIn('2 天发货',output['text'])
 
+    def test_contact_fields_are_not_mistaken_for_product_codes(self):
+        self.enable()
+        self.docs()
+        self.ask('微信号是 wx_demo123，我的电话 13800001111，demo@example.com')
+        lead=self.items()[0]['lead']
+        body=dict(kind='sales',prompt='门店几点营业？',options={'lead_id':lead,'include_memory':True})
+        reply=self.api('generate','POST',body)
+        self.assertIn('早上九点',reply['text'])
+        with patch.object(self.backend.studio.intelligence,'generate',return_value=dict(
+                text='回复',model='测试',mode='local',sources=[])) as generate:
+            self.api('generate','POST',body)
+            prompt=generate.call_args.args[1]
+            for contact in ('wx_demo123','13800001111','demo@example.com'):
+                self.assertNotIn(contact,prompt)
+
     def test_agent_scope_admin_and_sales_knowledge(self):
         self.enable()
         public = self.docs('公开客服','星云试用','星云版提供 3 天试用。')
@@ -75,7 +90,8 @@ class SalesAssistTests(unittest.TestCase):
         self.profile([public],status=409)
         limited = self.profile([internal],'产品说明')
         self.api('sales/site','PUT',{'agent':limited},400)
-        self.api('sales/site','PUT',{'agent':profile})
+        self.api(f'sales/agents/{profile}/simulate','POST',{'questions':['星云版试用多久？'],'version':1})
+        self.api('sales/site','PUT',{'agent':profile,'version':1,'confirmed':True})
         self.api('sales/agents/'+str(profile),'DELETE',expect=409)
         thread = self.ask('星云版试用多久？')
         self.assertFalse(thread['takeover'])
@@ -132,6 +148,145 @@ class SalesAssistTests(unittest.TestCase):
         self.api(url,'PUT',{'agent':0,'previous':profile})
         self.api('sales/agents/'+str(profile),'DELETE')
         self.assertEqual(len(self.api('sales/agents')['agents']),1)
+
+    def test_employee_trial_and_handoff(self):
+        self.enable()
+        product=self.docs()
+        entry=dict(name='预约顾问',role='预约接待',product='到店服务',persona='内部身份',goal='内部目标',
+                   fields=['quantity','budget','when'],ask_missing=True,threshold=95,
+                   keywords=['团体预约'],docs=[product])
+        for invalid in (dict(role='无效'),dict(fields=['秘密']),dict(threshold=102),dict(keywords='*')):
+            self.api('sales/agents','POST',{**entry,**invalid},400)
+        i=self.api('sales/agents','POST',entry)['id']
+        trial=f'sales/agents/{i}/simulate'
+        enable=dict(agent=i,version=1,confirmed=True)
+        question='门店几点营业？'
+        body=dict(questions=[question,'我们需要 2 人','预算 500 元','团体预约'],version=1)
+        self.api('sales/site','PUT',enable,409)
+        self.api(trial,'POST',body,403,self.new_rep())
+        self.assertFalse(self.api(trial,'POST',dict(questions=['转人工'],version=1))['tested'])
+        self.api('sales/site','PUT',enable,409)
+        result=self.api(trial,'POST',body)
+        self.assertTrue(result['tested'])
+        self.assertIn('团体预约',result['handoff'])
+        self.assertIn('多少人',result['answers'][0])
+        self.assertIn('预算范围',result['answers'][1])
+        self.assertIn('什么时候安排',result['answers'][2])
+        self.assertIn('500',result['insight']['fields']['budget'])
+        self.assertEqual(result['insight']['missing'],['时间'])
+        with self.backend.db() as c:
+            for table in ('messages','inbox','chat_topics','tasks','leads','events'):
+                self.assertEqual(c.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
+        self.api('sales/site','PUT',{**enable,'confirmed':False},400)
+        self.api('sales/site','PUT',enable)
+        token=''
+        for ask,answer in zip(body['questions'],result['answers']):
+            reply=self.ask(ask,token)
+            token=reply['token']
+            self.assertEqual(reply['messages'][-1]['text'],answer)
+            self.assertNotIn('handoff',reply)
+            self.assertNotIn('内部身份',str(reply))
+        item=self.items()[0]
+        staff=self.api('inbox/'+str(item['id']))
+        self.assertEqual(staff['handoff'],result['handoff'])
+        self.assertEqual(staff['insight']['fields'],result['insight']['fields'])
+        self.assertEqual(staff['insight']['employee'],entry['name'])
+        self.assertTrue(self.ask('需要下周购买，门店几点营业？预约 20 人')['takeover'])
+        second=self.api('inbox/'+str(self.items()[0]['id']))
+        self.assertIn('95',second['handoff'])
+
+    def test_trial_does_not_survive_edits_or_knowledge_updates(self):
+        self.enable()
+        public=self.docs()
+        i=self.profile([public])
+        trial=f'sales/agents/{i}/simulate'
+        questions=['门店几点营业？']
+        enable=dict(agent=i,version=1,confirmed=True)
+        self.api(trial,'POST',dict(version=1,questions=questions))
+        self.api('sales/site','PUT',enable)
+        self.assertFalse(self.ask(questions[0])['takeover'])
+        self.api('docs/'+str(public),'PUT',dict(category='公开客服',title='门店营业时间',body='门店营业时间为晚上七点。'))
+        self.assertTrue(self.ask(questions[0])['takeover'])
+        self.api('sales/site','PUT',enable,409)
+        cfg=self.api('sales/agents')['agents'][0]
+        self.assertFalse(cfg['live'] or cfg['tested'])
+        self.api(trial,'POST',dict(version=1,questions=questions))
+        self.api('sales/site','PUT',enable)
+        self.api('sales/agents/'+str(i),'PUT',{**cfg,'role':'售后客服'})
+        self.api(trial,'POST',dict(version=1,questions=questions),409)
+        self.api('sales/site','PUT',{**enable,'version':2},409)
+        self.assertTrue(self.ask(questions[0])['takeover'])
+        self.api(trial,'POST',dict(version=2,questions=questions))
+        self.api('sales/site','PUT',{**enable,'version':2})
+        self.assertIn('晚上七点',self.ask(questions[0])['messages'][-1]['text'])
+
+    def test_legacy_site_employee_migration_is_idempotent(self):
+        self.enable()
+        public=self.docs()
+        i=self.profile([public])
+        with self.backend.db(True) as c:
+            self.backend.setting_set(c,'site_sales_agent',str(i))
+            for column in ('workflow','trial','published'):
+                c.execute('ALTER TABLE sales_agents DROP COLUMN '+column)
+            c.execute('ALTER TABLE inbox DROP COLUMN handoff_reason')
+            self.backend.inbox.sales_assist.migrate(c)
+        self.assertTrue(self.api('sales/agents')['agents'][0]['live'])
+        self.assertFalse(self.ask('门店几点营业？')['takeover'])
+        self.api('docs/'+str(public),'PUT',dict(category='公开客服',title='门店营业时间',body='门店营业时间为晚上七点。'))
+        with self.backend.db(True) as c:
+            self.backend.inbox.sales_assist.migrate(c)
+        self.assertFalse(self.api('sales/agents')['agents'][0]['live'])
+        self.assertTrue(self.ask('门店几点营业？')['takeover'])
+
+    def test_consent_to_answer_individual_questions_is_optional(self):
+        i=self.api('sales/agents','POST',dict(
+            name='门店',product='试饮',persona='简短友好',goal='确认预约',fields=['budget','when'],
+            ask_missing=True,docs=[self.docs()]))['id']
+        trial=f'sales/agents/{i}/simulate'
+        for answer in ('跳过','先跳过','不方便'):
+            result=self.api(trial,'POST',dict(version=1,questions=['门店几点营业？',answer]))
+            self.assertFalse(result['handoff'])
+            self.assertIn('已跳过',result['answers'][-1])
+            self.assertNotIn('什么时候安排',result['answers'][-1])
+        for budget in ('2,000 元','预算 2000 元','预算 2，000 元'):
+            result=self.api(trial,'POST',dict(version=1,questions=['门店几点营业？',budget]))
+            self.assertIn('2000 元',result['insight']['fields']['budget'])
+            self.assertIn('什么时候安排',result['answers'][-1])
+            self.assertNotIn('预算范围',result['answers'][-1])
+        self.api(trial,'POST',dict(version=1,questions=['门店几点营业？']*9),400)
+        self.api(trial,'POST',dict(version=1,questions=['转人工','门店几点营业？']),400)
+
+    def test_visitor_contact_requires_new_independent_consent(self):
+        self.enable()
+        text='本人手机 +86 138-0000-1234，微信号 wx_test123'
+        token=self.ask(text)['token']
+        i=self.items()[0]['lead']
+        def register(message,visitor=token):
+            return self.check(self.visitor.post('/api/chat',headers={'X-Visitor':visitor},
+                json=dict(text=message,consent=True,register_contact=True)))
+        def lead():
+            return self.api('leads/'+str(i))['lead']
+        self.assertEqual(lead()['phone'],'')
+        register('本条消息没有联系方式')
+        self.assertEqual(lead()['phone'],'')
+        register(text)
+        self.assertEqual(lead()['phone'],'13800001234')
+        self.assertEqual(lead()['channel_id'],'wx_test123')
+        self.assertEqual(lead()['permission'],'待确认')
+        register('本人手机 13900001234')
+        self.assertEqual(lead()['phone'],'13800001234')
+        self.ask('退订',token)
+        again=register(text,'')
+        self.assertNotIn('重复',str(again))
+        second=self.items()[0]['lead']
+        self.assertNotEqual(i,second)
+        self.assertEqual(self.api('leads/'+str(second))['lead']['phone'],'')
+        self.assertEqual(lead()['permission'],'已拒绝')
+        self.assertEqual(lead()['phone'],'13800001234')
+        register('退订，微信号 wx_test999',again['token'])
+        stopped=self.api('leads/'+str(second))['lead']
+        self.assertEqual(stopped['permission'],'已拒绝')
+        self.assertNotEqual(stopped['channel_id'],'wx_test999')
 
     def test_multi_turn_intent_followup_and_optout(self):
         self.enable()

@@ -3,7 +3,7 @@ const groups=[
  ['内容创作','sparkles',['create','remix','avatars','writing','video','projects']],
  ['策划与素材','calendar-days',['planner','benchmark','assets','knowledge','documents','geo']],
  ['作品与发布','send',['works','publish','publishing','library','queue']],
- ['获客与销售','users-round',['acquire','prospect','leads','tasks','nurture','campaign']],
+ ['获客与销售','users-round',['prospect','acquire','leads','tasks','nurture','campaign']],
  ['客户接待','messages-square',['inbox','wecom','contacts']],
  ['企业服务','briefcase-business',['hr','legal','services']],
  ['系统管理','settings-2',['settings','ops']]
@@ -18,6 +18,10 @@ export function extendPages(pages){
   ['benchmark','爆款与对标分析','scan-search','从获授权的作品和账号样本提炼思路，制作自己的原创内容。'],
   ['writing','脚本与文案','feather','生成短视频脚本、营销问答和私域活动文稿。']
  ])pages[id]={id,name,icon,desc,since:8}
+ Object.assign(pages.prospect,{name:'一句话找客户',desc:'制定获客方案，按行业找企业，跟踪关键词、社媒评论、对标账号、指定视频、粉丝和自有账号咨询。'})
+ Object.assign(pages.acquire,{name:'地图与线索导入',desc:'查找附近商家，整理评论、Excel 表格与广告线索。'})
+ Object.assign(pages.leads,{name:'统一线索池',desc:'客户管理与公海分配，查看意向评分、跟进记录和联系授权。'})
+ Object.assign(pages.inbox,{name:'AI 销售与客服',desc:'配置销售员工和知识库，模拟客户咨询，处理官网对话与转人工。'})
  for(const [group,,ids] of groups)for(const id of ids)pages[id].group=group
 }
 export function menu(pages,navItem,icon,esc,user){

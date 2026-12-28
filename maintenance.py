@@ -65,6 +65,9 @@ def _inspect(database: Path) -> dict[str, int | None]:
                  "数据库版本不匹配，请使用相同版本的软件和备份工具。")
         schema = db.execute("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").fetchall()
         expected = TABLES if version==1 else TABLES | EXTRA_TABLES | release.tables(version)
+        # The shipped 0.6.4 schema predates presenter_registry (added in 0.6.5).
+        if version==7 and ('table','presenter_registry') not in schema:
+            expected=expected-{'presenter_registry'}
         _require({name for kind, name in schema if kind == "table"} == expected
                  and all(kind in {"table", "index"} for kind, _ in schema),
                  "数据表结构不匹配，请确认备份来自见微工作台。")
@@ -257,6 +260,8 @@ def _freeze(database: Path) -> tuple[int, int]:
         db.execute("UPDATE inbox SET visitor=hex(randomblob(32)), takeover=1")
         db.execute("DELETE FROM settings WHERE key='chat_enabled'")
         version = db.execute('PRAGMA user_version').fetchone()[0]
+        if version >= 10:
+            db.execute("UPDATE growth_marks SET writing='rules' WHERE writing='waiting'")
         if version >= 3:
             db.execute('UPDATE prospect_plans SET interval_min=0, running=0')
         if version >= 5:

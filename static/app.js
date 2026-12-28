@@ -119,6 +119,15 @@ function view(page,params={}){
  window.scrollTo(0,0)
  const handler={home,queue,library,publish:distribution,campaign:distribution,settings,inbox,wecom,ops:async(root,ctx)=>(await import('./ops.js')).ops(root,ctx),contacts:async(root,ctx)=>(await import('./contacts.js')).contacts(root,ctx),video:mountVideo,acquire:mountAcquire,knowledge:mountKnowledge,hr:mountKnowledge,legal:mountKnowledge,leads:mountLeads,tasks:mountTasks,create:creative,remix:creative,assets:creative,works:creative,planner:creative,benchmark:creative,writing:async(root,ctx)=>(await import('./creative.js')).writingPage(root,ctx)}[page]||renderFeature
  const options={...state,mode:page,params,api,go,toast,title:params.title,script:params.script,refresh,icon,esc,icons,fmt,jump,field}
+ root.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-growth-id],[data-growth-lead],[data-growth-list],[data-growth-batch]')
+  if(!b||b.disabled)return
+  e.preventDefault()
+  b.disabled=true
+  try{const growth=await import('./growth.js');if(root.isConnected)await growth.openGrowth(root,b.dataset,options)}
+  catch(err){toast(err.message,'error')}
+  finally{b.disabled=false}
+ },true)
  const showErr=e=>{if(root.isConnected){root.innerHTML='<div class="card empty-flow">'+esc(e.message)+jump(page,'重新加载','refresh-cw')+'</div>';icons()}}
  try{
   let result=handler(root,options)
@@ -157,7 +166,7 @@ async function home(root){
  }).join('')
  const intro=[['knowledge','建立企业知识库','录入产品、报价和常见问题','book-open-text',r.docs],['create','完成第一份文稿','从产品描述生成一条短视频脚本','feather',r.drafts],['acquire','导入第一批线索','粘贴客户评论或上传现有表格','scan-search',r.total]]
  root.innerHTML='<div class="stack"><section class="hero">'+landscape(true)+'<h2>'+greeting+'，'+esc(state.user.name)+'</h2><p>'+copy+'</p><div class="quick">'+jump('create','创作内容','sparkles')+jump('acquire','查找线索','scan-search')+jump('leads','新增客户','user-round-plus',{create:true})+jump('tasks','安排跟进','calendar-plus',{create:true})+'</div></section>'+
- (state.preview?'<section class="card pad stack"><div class="row between"><h3>v0.6.4 集中验收</h3><span class="tag">独立数据 · 外部投递已关闭</span></div><p class="hint">建议先在商机与话术里载入示例，再到客户运营检查跟进计划。这里使用本地规则，正式业务请打开 8765 端口。</p><div class="row">'+['prospect','projects','publishing','nurture','avatars','documents','services','geo'].filter(id=>id!=='services'||state.user.role==='admin').map(id=>btn(id,pages[id].name)).join('')+'</div></section>':'')+
+ (state.preview?'<section class="card pad stack"><div class="row between"><h3>v'+esc(state.version)+' 集中验收</h3><span class="tag">独立数据 · 外部投递已关闭</span></div><p class="hint">建议先在一句话找客户里载入示例，再到客户运营检查跟进计划。这里使用本地规则，正式业务请打开 8765 端口。</p><div class="row">'+['prospect','projects','publishing','nurture','avatars','documents','services','geo'].filter(id=>id!=='services'||state.user.role==='admin').map(id=>btn(id,pages[id].name)).join('')+'</div></section>':'')+
  '<section class="grid4 tiles">'+kpis.map(([label,n,small,ic,style,page,p])=>'<button style="text-align:left" class="card kpi" data-jump="'+page+'" data-arg="'+esc(JSON.stringify(p||{}))+'"><label style="cursor:pointer">'+label+'</label><span class="s-icon '+style+'">'+icon(ic)+'</span><div class="big-number">'+n+'</div><div class="hint">'+small+'</div></button>').join('')+'</section>'+
  '<section class="workspace" style="align-items:stretch"><div class="card pad stack"><div class="row between"><h3>线索趋势</h3><div class="row muted"><span class="dot"></span>近 7 天新增</div></div><div class="chart">'+[0,1,2,3,4].map(i=>'<i class="muted" style="bottom:'+(22+33*i)+'px"><span>'+i*max/4+'</span></i>').join('')+chart+'</div><div class="growth-cycle">'+state.stages.map((s,i)=>'<div class="quiet">'+s+'<b>'+r.stages[i]+'</b></div>').join(icon('chevron-right'))+'</div></div>'+
  '<div class="card pad"><div class="row between" style="margin-bottom:12px"><h3>'+(r.tasks.length?'近期跟进':'工作清单')+'</h3>'+btn('tasks','全部任务')+'</div>'+

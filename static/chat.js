@@ -25,7 +25,7 @@ async function load(post){
   if(body.enabled===false){
    $('form').hidden=true;$('#history').textContent='企业尚未开放在线咨询。';$('#state').textContent='暂未开放';stamp='';return
   }
-  if(post){token=body.token;try{sessionStorage.setItem('visit',token)}catch{}$('#text').value=''}
+  if(post){token=body.token;try{sessionStorage.setItem('visit',token)}catch{}$('#text').value='';$('#register').checked=false}
   $('#problem').textContent=''
   $('form').hidden=false
   $('#consent').hidden=!!token
@@ -43,7 +43,7 @@ async function load(post){
  }catch(err){$('#problem').textContent=err.message;$('#state').textContent='连接异常，请稍后重试'}
  finally{busy=false;send.disabled=false;$('#handoff').disabled=false}
 }
-$('form').onsubmit=e=>{e.preventDefault();load({name:$('#name').value,consent:$('#grant').checked,text:$('#text').value})}
+$('form').onsubmit=e=>{e.preventDefault();load({name:$('#name').value,consent:$('#grant').checked,text:$('#text').value,register_contact:$('#register').checked})}
 $('#handoff').onclick=()=>{$('#text').value='转人工';$('form').requestSubmit()}
 load()
 timer=setInterval(()=>{if(!document.hidden&&token)load()},5000)

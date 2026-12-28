@@ -1,0 +1,28 @@
+.gw{width:min(700px,94vw);max-height:90dvh;color:var(--ink,#193b36);background:#f8faf9;border:0;border-radius:18px;padding:0;box-shadow:0 18px 90px #082f2952;overscroll-behavior:contain}
+.gw::backdrop{background:#112d2c65}
+.gw header{position:sticky;top:0;z-index:1;background:white;display:flex;gap:14px;align-items:center;justify-content:space-between;padding:18px 22px;border-bottom:1px solid #e3ece9}
+.gw h2{font-size:19px;overflow-wrap:anywhere}
+.gw h3{font-size:15px}
+.gw .gw-body,.gw section,.gw-list,.gw-task:not([hidden]),.gw-preview:not(:empty){display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.gw .gw-body{padding:20px}
+.gw section,.gw-result,.gw-preview:not(:empty){background:white;border:1px solid #dde9e4;border-radius:13px;padding:16px}
+.gw .row{flex-wrap:wrap;gap:9px}
+.gw p,.gw b,.gw span{margin:0;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.7}
+.gw p{font-size:13px}
+.gw .hint,.gw-result span{color:#617773;font-size:12px}
+.gw .gw-result{display:grid;gap:6px;cursor:pointer;text-align:left;color:inherit}
+.gw-result:hover{border-color:#13876f}
+.gw-result span{margin-left:6px}
+.gw input:not([type=checkbox]),.gw textarea,.gw select{width:100%;box-sizing:border-box;min-width:0}
+.gw .row select{width:auto;max-width:100%;flex:1 1 160px}
+.gw label{display:grid;gap:6px;font-size:13px;min-width:0}
+.gw .gw-check{display:flex;align-items:center;line-height:1.6;cursor:pointer}
+.gw .gw-check input{width:16px;height:16px;flex:none}
+.gw .gw-search,.gw-columns,.gw-analysis{display:grid;gap:12px;align-items:center;grid-template-columns:repeat(2,minmax(0,1fr))}
+.gw .gw-search{grid-template-columns:minmax(0,1fr) auto}
+.gw-analysis{align-items:stretch}
+.gw-analysis>div,.gw-summary{background:#eaf4f0;border-radius:10px;padding:12px}
+.gw-analysis b{color:#166651;font-size:13px}
+.gw-summary{max-height:170px;overflow:auto}
+.gw button:disabled{opacity:.57}
+@media(max-width:560px){.gw .gw-body,.gw header,.gw section{padding:12px}.gw .gw-columns,.gw-analysis{grid-template-columns:minmax(0,1fr)}.gw .gw-search{gap:6px}.gw h2{font-size:17px}}

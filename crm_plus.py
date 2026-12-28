@@ -6,6 +6,8 @@ overrides all channel grants. No lead-level flag alone permits a send.
 import json
 import re
 import sqlite3
+import unicodedata
+import release
 from store import (CHANNELS, admin, allrows, choice, clean, event, fail, get,
                    log, now, number, one, setting, setting_set, task)
 
@@ -15,7 +17,21 @@ WX_SERVICE = '微信客服'
 PENDING = "('pending','queued','manual')"
 
 
+def migrate_leadpool(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS crm_sources(
+        lead INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        source TEXT NOT NULL, created INTEGER NOT NULL,
+        PRIMARY KEY(lead,source))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS crm_lifecycle(
+        lead INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
+        customer INTEGER NOT NULL DEFAULT 0, invalid_reason TEXT NOT NULL DEFAULT '')""")
+    c.execute("CREATE INDEX IF NOT EXISTS crm_match_phone ON leads(phone COLLATE NOCASE)")
+    c.execute("CREATE INDEX IF NOT EXISTS crm_match_channel ON leads(channel_id COLLATE NOCASE)")
+
+
 def migrate(c):
+    if release.LEVEL >= 10:
+        migrate_leadpool(c)
     c.execute("""CREATE TABLE IF NOT EXISTS crm_profiles(
         lead INTEGER PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
         group_name TEXT NOT NULL, tags TEXT NOT NULL, custom TEXT NOT NULL,
@@ -32,6 +48,9 @@ def migrate(c):
         PRIMARY KEY(lead,channel), UNIQUE(channel,target))""")
     c.execute("CREATE INDEX IF NOT EXISTS crm_expiry ON crm_identities(expires) WHERE permission='已授权'")
     c.execute("CREATE INDEX IF NOT EXISTS crm_group ON crm_profiles(group_name)")
+    if release.LEVEL>=10:
+        c.execute("""CREATE INDEX IF NOT EXISTS crm_profile_wechat
+                     ON crm_profiles(json_extract(custom,'$.微信号') COLLATE NOCASE)""")
     c.execute("CREATE INDEX IF NOT EXISTS crm_target ON crm_identities(target COLLATE NOCASE)")
     if setting(c, 'crm_consent_migrated') != '1':
         # v0.1 proofs have no unambiguous channel. Keep them visible for review.
@@ -57,7 +76,7 @@ def next_owner(c, fallback_id):
 
 def first_task(c, i, owner_id):
     hours = int(setting(c, 'crm_follow_hours', '0'))
-    if hours:
+    if hours and get(c,'leads',i)['permission']!='已拒绝' and not invalid(c,i):
         task(c, '首次跟进 · 确认需求与联系授权', owner_id, now() + hours*3600, i)
 
 
@@ -90,11 +109,63 @@ def stop_contact(c, i, channel=None, reason='客户授权、联系人或负责�
     c.execute(sql, args)
 
 
+def discard_drafts(c, i):
+    if release.LEVEL >= 10 and c.execute('PRAGMA user_version').fetchone()[0]>=10:
+        c.execute("""UPDATE growth_marks SET draft='' WHERE job IS NULL AND candidate IN
+                     (SELECT id FROM prospect_candidates WHERE lead=?)""", (i,))
+
+
 def deny_all(c, i, proof):
     stop_contact(c, i, reason='客户已拒绝联系')
+    discard_drafts(c, i)
     c.execute("""UPDATE crm_identities SET permission='已拒绝', updated=?
         WHERE lead=? AND channel!=?""", (now(), i, WX_SERVICE))
     c.execute("UPDATE leads SET permission='已拒绝',proof=? WHERE id=?", (proof, i))
+
+
+def normalize_phone(value):
+    value = re.sub(r'[\s()-]', '', unicodedata.normalize('NFKC', value))
+    return re.sub(r'^(?:\+?86|0086)(?=1[3-9][0-9]{9}$)', '', value)
+
+
+def invalid(c, lead_id):
+    if release.LEVEL < 10:
+        return False
+    return bool(one(c, "SELECT 1 FROM crm_lifecycle WHERE lead=? AND invalid_reason!=''", lead_id))
+
+
+def lifecycle(c, r, action, proof=''):
+    """Formal customers keep their sales stage. Restoring never reinstates grants."""
+    i = r['id']
+    before = one(c, 'SELECT * FROM crm_lifecycle WHERE lead=?', i) or {}
+    customer = int(before.get('customer') or r['stage'] == '已成交')
+    reason = before.get('invalid_reason', '')
+    if action == 'invalidate':
+        if reason:
+            fail('已包含无效客户，请刷新筛选后重试', 409)
+        reason = clean(proof, 500, True)
+        stop_contact(c, i, reason='客户已标记无效')
+        discard_drafts(c, i)
+        c.execute("""UPDATE crm_identities SET permission='待确认',updated=?
+                     WHERE lead=? AND permission='已授权'""", (now(), i))
+        refresh_summary(c, i)
+        c.execute('DELETE FROM crm_pool WHERE lead=?', (i,))
+    elif action == 'restore':
+        if not reason:
+            fail('仅可恢复无效客户', 409)
+        reason = ''
+    elif action == 'customer':
+        if reason:
+            fail('请先恢复无效客户')
+        customer = 1
+    c.execute("""INSERT INTO crm_lifecycle(lead,customer,invalid_reason) VALUES(?,?,?)
+                 ON CONFLICT(lead) DO UPDATE SET customer=excluded.customer,
+                 invalid_reason=excluded.invalid_reason""", (i, customer, reason))
+
+
+def wechat_matches(c, target, exclude):
+    return allrows(c, """SELECT lead FROM crm_profiles WHERE json_extract(custom,'$.微信号')=? COLLATE NOCASE
+                         AND lead!=? LIMIT 2""",target,exclude)
 
 
 def address_conflict(c, i, channel, target):
@@ -102,7 +173,8 @@ def address_conflict(c, i, channel, target):
         return (one(c, 'SELECT 1 FROM leads WHERE id!=? AND phone=?', i, target)
                 or one(c, """SELECT 1 FROM crm_identities WHERE lead!=? AND target=?
                           AND channel IN ('短信','AI 外呼','人工电话')""", i, target))
-    return (one(c, 'SELECT 1 FROM leads WHERE id!=? AND channel_id=? COLLATE NOCASE', i, target)
+    return ((release.LEVEL>=10 and channel in ('微信','企业微信') and wechat_matches(c,target,i))
+            or one(c, 'SELECT 1 FROM leads WHERE id!=? AND channel_id=? COLLATE NOCASE', i, target)
             or one(c, """SELECT 1 FROM crm_identities WHERE lead!=? AND channel=?
                       AND target=? COLLATE NOCASE""", i, channel, target))
 
@@ -113,15 +185,15 @@ def set_identity(c, u, r, data):
     channel = choice(data.get('channel'), CONTACT_CHANNELS)
     previous = one(c, 'SELECT * FROM crm_identities WHERE lead=? AND channel=?', i, channel)
     permit = choice(data.get('permission'), ['待确认','已授权','已拒绝'])
+    if permit == '已授权' and invalid(c, i):
+        fail('客户已标记无效，请先恢复后再登记授权')
     scope = clean(data.get('scope'), 160, permit == '已授权')
     proof = clean(data.get('proof'), 500, permit == '已授权')
     target = clean(data.get('target'), 300, True)
     if previous and previous['verified'] and previous['target']!=target:
         fail('平台核实的身份不可手工覆盖',409)
     if channel in PHONE_CHANNELS:
-        target = re.sub(r'[\s()（）-]', '', target)
-        if target.startswith('+86') and len(target)==14:
-            target = target[3:]
+        target = normalize_phone(target)
         if not re.fullmatch(r'\+?[0-9]{5,18}', target):
             fail('请填写有效的电话号码')
     if address_conflict(c, i, channel, target):
@@ -158,13 +230,17 @@ def refresh_summary(c, i):
               ('已授权' if grant else '待确认', grant['proof'] if grant else '', i))
 
 
-def resolve_target(c, r, channel, due=0):
+def resolve_target(c, r, channel, due=0, account_id=None):
+    if invalid(c, r['id']):
+        fail('客户已标记无效，不能主动触达')
     if r['permission']=='已拒绝' or one(c, 'SELECT 1 FROM crm_pool WHERE lead=?', r['id']):
         fail('该客户已拒绝联系或正在等待领取')
     grant = one(c, """SELECT * FROM crm_identities WHERE lead=? AND channel=?
           AND permission='已授权' AND expires>?""", r['id'], channel, max(now(), due))
     if not grant or not grant['proof'] or not grant['scope']:
         fail('该渠道缺少有效授权，或排期已超出授权期限')
+    if grant.get('bound_account') and grant['bound_account']!=account_id:
+        fail('该授权仅适用于原咨询账号，请切换账号')
     return grant['target']
 
 
@@ -257,7 +333,20 @@ def enrich(c, rows):
     marks = ','.join('?' for _ in rows)
     for r in rows:
         r.update(group_name='',tags=[],custom={},deal_cents=None,won_at=None,
-                 identities=[],in_pool=False,overdue=0)
+                 identities=[],in_pool=False,overdue=0,sources=[r['source']],invalid_reason='',
+                 lifecycle='customer' if r['stage']=='已成交' else 'lead')
+    if release.LEVEL >= 10:
+        for p in allrows(c, f'SELECT * FROM crm_lifecycle WHERE lead IN ({marks})', *by_id):
+            r = by_id[p['lead']]
+            r['invalid_reason'] = p['invalid_reason']
+            if p['invalid_reason']:
+                r['lifecycle'] = 'invalid'
+            elif p['customer']:
+                r['lifecycle'] = 'customer'
+        for p in allrows(c, f'SELECT * FROM crm_sources WHERE lead IN ({marks}) ORDER BY created,source', *by_id):
+            r = by_id[p['lead']]
+            if p['source'] != r['source']:
+                r['sources'].append(p['source'])
     for p in allrows(c, f'SELECT * FROM crm_profiles WHERE lead IN ({marks})', *by_id):
         p['tags'] = json.loads(p['tags'])
         p['custom'] = json.loads(p['custom'])
@@ -284,6 +373,8 @@ def transfer(c, i, user_id):
 
 def offer(c, i, u):
     admin(u)
+    if invalid(c, i):
+        fail('无效客户不能转入公海')
     if one(c, 'SELECT 1 FROM crm_pool WHERE lead=?', i):
         fail('该客户已在公海',409)
     if one(c, "SELECT 1 FROM jobs WHERE lead=? AND status='sending'", i):

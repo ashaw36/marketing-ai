@@ -51,6 +51,9 @@ def search(b:dict, u=Depends(current)):
     count, outcome = None, '查询失败'
     try:
         rows = [crm.sanitize(x) for x in acquisition.search('amap',region,word,page)]
+        if b.get('save_results') is True and rows:
+            import growth
+            growth.save_map(rows,region,word,page,u)
         count, outcome = len(rows), '成功'
         return rows
     finally:

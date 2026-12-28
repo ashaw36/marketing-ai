@@ -1,3 +1,4 @@
+import {salesCard} from './sales_assist.js'
 // One reply per explicit confirmation. Never queue or retry an uncertain write.
 export function wecom(root,ctx){
   const {api,icon,icons,esc,fmt,toast,user,go}=ctx
@@ -85,6 +86,13 @@ export function wecom(root,ctx){
         (statuses[m.status]?'<small class="'+(['failed','uncertain'].includes(m.status)?'danger':'quiet')+'">'+statuses[m.status]+' · '+esc(m.detail)+'</small>':'')+'</div>').join('')
       if(nearEnd)history.scrollTop=history.scrollHeight
       history._key=key
+      const card=el('[data-sales-card]')
+      if(card){
+        const memory=card.querySelector('[data-sales-memory]')?.checked
+        salesCard(card,ctx,thread.lead).then(()=>{
+          if(memory&&card.isConnected&&card.querySelector('[data-sales-memory]'))card.querySelector('[data-sales-memory]').checked=true
+        })
+      }
     }
     const nextVersion=info.messages.at(-1)?.id
     if(version!==nextVersion||info.blocked)el('[data-suggestion]').hidden=true
@@ -101,7 +109,8 @@ export function wecom(root,ctx){
       const original=assist.innerHTML
       assist.disabled=true;assist.dataset.busy='1';assist.textContent='生成中…'
       try{
-        const result=await api('/generate',{method:'POST',body:{kind:'sales',prompt:ask.body,options:{lead_id:thread.lead}}})
+        const include_memory=el('[data-sales-memory]')?.checked===true
+        const result=await api('/generate',{method:'POST',body:{kind:'sales',prompt:ask.body,options:{lead_id:thread.lead,include_memory}}})
         if(!open()||current!==id||!box.isConnected||editor.disabled||n!==version)return
         box.querySelector('p').textContent=result.text
         box.hidden=false
@@ -122,7 +131,9 @@ export function wecom(root,ctx){
     if(!row)return reset()
     renderList()
     panel.innerHTML='<header class="row between"><div><h3>'+esc(row.name)+'</h3><div class="quiet">'+esc(row.account)+'</div></div>'+
-      '<button data-lead class="btn sm">'+icon('contact-round')+'查看档案</button></header><div class="kf-history" role="log"></div>'+
+      '<button data-lead class="btn sm">'+icon('contact-round')+'查看档案</button></header>'+
+      '<div><details class="jw-ib-facts"><summary>沟通摘要与 AI 销售员工</summary><div data-sales-card></div></details>'+
+      '<div class="kf-history" role="log"></div></div>'+
       '<form class="kf-editor stack"><div class="row between"><div class="quiet" data-state>正在读取消息…</div>'+
       '<button type="button" class="btn sm" data-assist disabled>'+icon('sparkles')+'回复建议</button></div>'+
       '<div class="inset" data-suggestion hidden><p></p><div class="row between"><span class="quiet">仅供参考，核实后再发送</span>'+

@@ -43,7 +43,7 @@ function suggestions(text) {
   return {words: [...words], region}
 }
 
-export function mountAcquire(root, {api, toast, go, config = {}, user, users = [], fmt}) {
+export function mountAcquire(root, {api, toast, go, config = {}, user, users = [], fmt, params = {}}) {
   const el = document.createElement('section')
   el.className = 'aq'
   const q = selector => el.querySelector(selector)
@@ -68,7 +68,8 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
       (history.recent.length ? '<details><summary>我的近期查询</summary>'+history.recent.map((h,i)=>
         '<button type="button" class="t-row" data-do="history-'+i+'"><span class="summary"><strong>'+esc(h.region||'全国')+' · '+esc(h.keyword)+'</strong><small>'+fmt(h.requested)+' · 第 '+h.page+' 页 · '+esc(h.outcome)+(h.count!=null?' '+h.count+' 条':'')+'</small></span>填入</button>').join('')+'</details>':'')
   }
-  let source = 'comments', hints = [], suggestedRegion = ''
+  const initial = params.tab || params.source
+  let source = Object.hasOwn(sources,initial) ? initial : 'comments', hints = [], suggestedRegion = ''
   root.replaceChildren(el)
   el.innerHTML = '<div class="aq-top">' +
     '<section class="card aq-entry"><nav aria-label="线索来源"></nav><div class="aq-form"></div></section>' +
@@ -81,6 +82,10 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
       '<div class="aq-hints" aria-live="polite"></div>' +
     '</aside></div>' +
     '<section class="card aq-preview" aria-label="线索预览"></section>'
+
+  states[source].region = params.region || ''
+  states[source].keyword = params.keyword || ''
+  q('#aq-prompt').value = params.need || ''
 
   function entry() {
     const s = states[source]
@@ -99,6 +104,7 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
         '<label class="aq-drop" for="aq-file"><input type="file" id="aq-file" accept=".csv,.xlsx">' +
         icon(s.file ? 'file-spreadsheet' : 'cloud-upload') + '<b>' +
         (s.file ? esc(s.file.name) : '拖入表格，或点击选择文件') + '</b><small>支持 CSV、XLSX，最多 5 MB、1,000 条</small></label>' +
+        '<label>广告活动（可选）<input id="aq-campaign" maxlength="80" placeholder="如 春季推广，留空保留表格来源" value="'+esc(s.campaign)+'"'+(s.busy?' disabled':'')+'></label>' +
         '<div class="aq-row aq-fields"><small>首行填写表头，仅解析首张工作表</small>' +
         action('run', '解析表格', 'file-up', 'btn primary', s.busy || !s.file) + '</div>'
     } else {
@@ -119,7 +125,7 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
         (ready ? '<small>每页最多 20 条</small>' : action('settings', '查看接入设置', '', 'aq-link')) +
         action('run', '搜索线索', 'search', 'btn primary', !ready || s.busy) + '</div>'
     }
-    if(source==='amap') fields+='<div class="stack" style="gap:8px" data-aq-history></div>'
+    if(source==='amap') fields+='<div class="aq-row"><button type="button" class="aq-link" data-growth-list="map">查看已查商家</button><button type="button" class="aq-link" data-growth-list="all">收藏与目标名单</button></div><div class="stack" style="gap:8px" data-aq-history></div>'
     q('.aq-form').innerHTML = fields
     if(source==='amap') renderHistory()
     if (source === 'comments') countLines()
@@ -159,6 +165,7 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
       '<td><input type="checkbox" data-index="' + index + '" aria-label="选择第 ' + (index + 1) + ' 条"' +
       (checked ? ' checked' : '') + (saved || s.busy ? ' disabled' : '') + '></td>' +
       '<td><b>' + esc(title) + '</b>' +
+        (row.candidate ? '<button type="button" class="aq-link" data-growth-id="'+Number(row.candidate)+'">详情与获客操作</button>' : '') +
         (row.name && row.company && row.name !== row.company ? '<small>' + esc(row.company) + '</small>' : '') + '</td>' +
       '<td>' + esc(row.phone || row.channel_id || '—') +
         (row.phone && row.channel_id ? '<small>' + esc(row.channel_id) + '</small>' : '') + '</td>' +
@@ -231,7 +238,8 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
     try {
       if (save) {
         const picked = [...s.checked]
-        s.receipt = await api('/leads/batch', {method:'POST', body: {rows: picked.map(i => s.rows[i]),...(destination==='pool'?{pool:true}:destination?{owner:Number(destination)}:{})}})
+        const map = key === 'amap'
+        s.receipt = await api(map ? '/growth/import' : '/leads/batch', {method:'POST', body: {...(map ? {items:picked.map(i=>({id:s.rows[i].candidate,version:s.rows[i].version}))} : {rows:picked.map(i => s.rows[i])}),...(destination==='pool'?{pool:true}:destination?{owner:Number(destination)}:{})}})
         picked.forEach(i => s.saved.add(i))
         s.checked.clear()
         toast('已处理 ' + picked.length + ' 条线索')
@@ -244,10 +252,16 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
       } else {
         query = append ? {...s.query, page: s.query.page + 1} :
           {source: key, keyword: s.keyword.trim(), region: s.region.trim(), text: s.text, page: 1}
-        body = query
+        body = {...query,save_results:key==='amap'}
       }
       const rows = await api(key === 'file' ? '/import' : key==='amap'?'/amap/search':'/search', {method:'POST', body})
       if (!Array.isArray(rows)) throw new Error('线索格式异常，请重试')
+      if (key === 'file' && s.campaign?.trim()) {
+        for (const row of rows) {
+          row.source = ['广告投放', s.campaign.trim(), row.source !== '表格导入' ? row.source : ''].filter(Boolean).join(' · ')
+          if (row.source.length > 300) throw new Error('广告活动与表格来源合计超过 300 字，请缩短后再解析')
+        }
+      }
       if (!append) {
         s.checked.clear()
         s.saved.clear()
@@ -298,7 +312,7 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
   }
 
   el.oninput = event => {
-    const field = {'aq-text':'text', 'aq-keyword':'keyword', 'aq-region':'region'}[event.target.id]
+    const field = {'aq-text':'text', 'aq-keyword':'keyword', 'aq-region':'region', 'aq-campaign':'campaign'}[event.target.id]
     if (!field) return
     states[source][field] = event.target.value
     if (field === 'text') countLines()
@@ -324,7 +338,9 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
   el.onclick = event => {
     const button = event.target.closest('button')
     if (!button || button.disabled) return
+    if (['company','social'].includes(button.dataset.source)) return go('prospect',{tab:button.dataset.source,need:q('#aq-prompt').value,region:states[source].region,keyword:states[source].keyword})
     if (button.dataset.source) return switchTo(button.dataset.source)
+    if (!button.dataset.do) return
     const id = button.dataset.do, s = states[source]
     if (id?.startsWith('history-')) {
       const h=history.recent[Number(id.slice(8))]
@@ -346,7 +362,7 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
       }
       entry()
       q('#aq-keyword').focus()
-    } else if (id === 'settings' || id === 'leads') go(id,id==='settings'?{tab:'services'}:{})
+    } else if (id === 'settings' || id === 'leads') go(id,id==='settings'?{tab:'services'}:{ids:s.receipt?.ids || []})
     else if (id === 'offline') switchTo(source === 'social' ? 'comments' : 'file')
     else if (id === 'run') return run()
     else if (id === 'save') return run(false, true)
@@ -362,5 +378,14 @@ export function mountAcquire(root, {api, toast, go, config = {}, user, users = [
       if (id === 'prev' || id === 'next') q('.aq-preview').scrollIntoView({block:'start'})
     }
   }
+  root.addEventListener('growth-change', e=>{
+    const s=states.amap
+    s.rows.forEach((row,i)=>{
+      if(row.candidate!==e.detail.id)return
+      row.version=e.detail.version
+      if(e.detail.imported){s.saved.add(i);s.checked.delete(i)}
+    })
+    if(source==='amap') preview()
+  })
   switchTo(source)
 }

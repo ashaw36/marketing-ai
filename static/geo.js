@@ -150,7 +150,7 @@ export async function geo(root,{api,esc,fmt,toast,go,icons}){
   const path='/questions/'+questionID
   if(a==='write'){
    const q=report.questions.find(x=>x.id===questionID)
-   return go('create',{kind:'geo',platform:'企业官网',prompt:report.brand.name+' · '+q.topic+'\n'+q.question})
+   return go('writing',{kind:'geo',platform:'企业官网',prompt:report.brand.name+' · '+q.topic+'\n'+q.question})
   }
   if(a==='post'){
    await save(path+'/posts',values('#geo-tab2'));toast('已保存发布记录')

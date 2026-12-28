@@ -17,12 +17,17 @@ const eventTypes = ['客户消息','跟进纪要','通话记录','已人工回�
 const tag = (text, tint = '') => '<span class="crm-tag ' + tint + '">' + esc(text) + '</span>'
 const permitTag = s => tag(s, s === '已授权' ? 'mint' : s === '已拒绝' ? 'red' : 'gray')
 const stageTag = s => tag(s, ({'待联系':'gray','接洽中':'blue','方案报价':'amber','已成交':'mint','暂缓':'gray'})[s] || '')
+const lifeTag = s => s === 'invalid' ? tag('无效','red') : s === 'customer' ? tag('正式客户','mint') : tag('线索','blue')
+const bulkActions = {
+  segment:'分组与标签', customer:'转为正式客户', follow:'创建跟进任务', visit:'创建拜访计划',
+  assign:'分配负责人', pool:'转入公海', invalidate:'标记无效', restore:'恢复有效', deny:'加入拒绝联系名单'
+}
 const scoreTag = lead => tag((Number(lead.score) >= 70 ? '高意向 · ' : '') + Number(lead.score) + ' 分',
   lead.score >= 70 ? 'mint' : 'gray')
 const date = value => new Date(value * 1000).toLocaleString('zh-CN', {
   year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false
 }).replaceAll('/', '-')
-const effective = (r,x) => !r.in_pool && r.permission !== '已拒绝' && x.permission === '已授权' && x.expires*1000 > Date.now()
+const effective = (r,x) => !r.in_pool && r.lifecycle !== 'invalid' && r.permission !== '已拒绝' && x.permission === '已授权' && x.expires*1000 > Date.now()
 const phoneLinks = x => /^\+?\d{5,18}$/.test(x.target) ?
   '<a class="crm-link" data-call-until="' + x.expires + '" href="tel:' + esc(x.target) + '">' + ico('phone') + '拨号</a>' +
   '<a class="crm-link" data-call-until="' + x.expires + '" href="sip:' + esc(x.target) + '">MicroSIP</a>' : ''
@@ -191,25 +196,122 @@ export function mountLeads(root, ctx) {
   const {area, main, panel, owner, members, admin, editor, showError, err, newTask, toggleTask, taskItem} = common(root,ctx)
   const size = 20
   let page = 1, ticket = 0, timer, detailTicket = 0, detail = null
+  let batch = Array.isArray(params.ids) ? params.ids.map(Number).filter(i=>Number.isSafeInteger(i) && i>0) : []
+  let preselect = batch.length > 0, currentPage = []
+  const chosen = new Map()
   let routing = null
-  main.innerHTML = '<div class="card crm-list"><div class="crm-toolbar"><div><strong>客户列表</strong>' +
+  main.innerHTML = '<div class="card crm-list"><div class="crm-toolbar"><div><strong>统一线索池</strong>' +
     '<span class="crm-total"></span></div><div>' +
     (admin ? btn('routing','分配设置','sliders-horizontal') : '') +
     btn('claim','领取客户','user-check','btn',true) +
-    '<a class="btn" href="/api/export" download title="导出全部有权查看的客户">' + ico('file-down') + '导出全部</a>' +
+    btn('import','表格与广告导入','file-up') + btn('export-all','导出全部','file-down') +
     btn('acquire','批量获客','user-search') + btn('create','新增客户','user-round-plus','btn primary') + '</div></div>' +
     '<form class="crm-filters"><label class="crm-search">' + ico('search') +
     '<input type="search" name="q" maxlength="180" placeholder="搜索企业、联系人、电话、分组或标签" aria-label="搜索客户"></label>' +
+    '<label class="crm-search crm-source">' + ico('filter') +
+    '<input type="search" name="source" maxlength="300" placeholder="来源或广告活动" aria-label="线索来源"></label>' +
+    '<select name="lifecycle" aria-label="客户状态">'+opt('','全部状态')+opt('lead','线索')+opt('customer','正式客户')+opt('invalid','无效客户')+'</select>'+
     '<select name="stage" aria-label="客户阶段">' + opt('', '全部阶段') + opts(stages) + '</select>' +
     '<select name="permission" aria-label="客户授权">' + opt('', '全部授权状态') + opts(permissions) + '</select>' +
     (admin ? '<select name="assignee" aria-label="归属成员">' + opt('', '全部负责人') + members(null, true) + '</select>' : '') +
+    '<select name="sort" aria-label="排序">'+opt('', '最近更新')+opt('score','意向从高到低')+opt('created','最新入库')+'</select>'+
     (admin ? '<label class="crm-high"><input type="checkbox" name="pool">待领取</label>' : '') +
     '<label class="crm-high"><input type="checkbox" name="overdue">跟进逾期</label>' +
     '<label class="crm-high"><input type="checkbox" name="high"' + (params.high === true || params.high === 'true' ? ' checked' : '') +
       '>高意向</label>' + btn('clear','重置','','crm-link') +
-    '</form><div class="crm-results" aria-live="polite"></div></div>'
+    '</form><div class="crm-bulk crm-wrap" hidden><label class="crm-high"><input type="checkbox" data-check-page>全选本页</label>'+
+    '<small data-count></small><span data-batch-filter>'+btn('clear','本批次 · 查看全部','x','crm-link')+'</span>'+
+    '<div class="crm-wrap" data-selected hidden><select aria-label="批量操作">'+
+    Object.entries(bulkActions).filter(([id])=>admin || !['assign','pool'].includes(id)).map(([key,text])=>opt(key,text)).join('')+
+    '</select>'+btn('bulk','执行','check','btn sm')+
+    '<button type="button" class="btn sm" data-growth-batch="">授权回访计划</button>'+
+    btn('export-chosen','导出所选','file-down','btn sm')+'</div></div>'+
+    '<div class="crm-results" aria-live="polite"></div></div>'
   const filters = main.querySelector('form'), results = main.querySelector('.crm-results')
   const count = main.querySelector('.crm-total')
+  const bulkBar = main.querySelector('.crm-bulk'), checkPage = bulkBar.querySelector('[data-check-page]')
+  function updateSelection() {
+    const selected = currentPage.filter(r=>chosen.get(r.id)===r.version)
+    const ids = selected.map(r=>r.id)
+    bulkBar.hidden = !currentPage.length && !batch.length
+    bulkBar.querySelector('[data-batch-filter]').hidden = !batch.length
+    bulkBar.querySelector('[data-selected]').hidden = !ids.length
+    bulkBar.querySelector('[data-growth-batch]').dataset.growthBatch = ids.join(',')
+    bulkBar.querySelector('[data-count]').textContent = ids.length ? '已选 '+ids.length+' 位' : '勾选后可批量处理'
+    checkPage.checked = !!ids.length && ids.length===currentPage.length
+    checkPage.indeterminate = !!ids.length && !checkPage.checked
+    checkPage.disabled = !currentPage.length
+    for (const input of results.querySelectorAll('[data-pick]')) {
+      input.checked = ids.includes(Number(input.dataset.pick))
+      input.closest('tr').classList.toggle('crm-picked',input.checked)
+    }
+    return selected
+  }
+  checkPage.onchange = () => {
+    chosen.clear()
+    if (checkPage.checked) currentPage.forEach(r=>chosen.set(r.id,r.version))
+    updateSelection()
+  }
+  results.onchange = e => {
+    if (!e.target.matches('[data-pick]')) return
+    const r = currentPage.find(x=>x.id===Number(e.target.dataset.pick))
+    if (r) e.target.checked ? chosen.set(r.id,r.version) : chosen.delete(r.id)
+    updateSelection()
+  }
+
+  async function exportLeads(button, selected) {
+    if (button.disabled || (selected && !selected.length)) return
+    button.disabled = true
+    try {
+      const query = selected ? '?ids='+selected.map(r=>r.id).join(',') : ''
+      const response = await fetch('/api/export'+query, {headers:{'X-Flow':'1'},cache:'no-store'})
+      if (!response.ok) {
+        const data=await response.json().catch(()=>({}))
+        throw new Error(data.detail || '导出失败，请刷新后重试')
+      }
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(await response.blob())
+      a.download = 'flow-leads.csv'
+      a.click()
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+    } catch(e) {err(e)}
+    finally {button.disabled=false}
+  }
+
+  function applyBulk(action, rows, inDetail = false) {
+    if (!rows.length) return toast('请先选择客户','error')
+    const items = rows.map(({id,version})=>({id,version}))
+    const advice = {
+      segment:'填写分组会替换原分组，标签会追加并去重。空白项保持原值。',
+      customer:'保留原有销售阶段和成交记录，未成交的线索也可建为正式客户。',
+      assign:'按新负责人同步未完成待办，取消等待中的触达。公海客户将直接分配。',
+      pool:'移交未完成待办，取消等待中的触达。原销售将无法查看客户。',
+      follow:'为每位客户的负责人创建一项内部待办，不会发送消息。',
+      visit:'为每位客户的负责人创建一项内部拜访待办，请先核对预约安排。',
+      invalidate:'移出公海并暂停主动触达，取消等待任务。已提交给渠道的任务请到渠道核查。',
+      restore:'恢复原客户状态，保留拒绝联系记录。原有授权不会自动恢复。',
+      deny:'停止所有渠道的营销触达并取消等待任务。已提交给渠道的任务请到渠道核查。'
+    }
+    let fields = '<div class="crm-note">'+esc(rows.slice(0,3).map(label).join('、'))+
+      (rows.length>3 ? ' 等 '+rows.length+' 位' : '')+'</div><small>'+esc(advice[action])+'</small>'
+    if (action==='segment') fields+=input('group_name','新分组','','例如 华东经销商')+input('tags','追加标签','','以逗号分隔')
+    if (action==='assign') fields+='<label>新负责人<select name="owner" required>'+opt('','请选择负责人')+members(null)+'</select></label>'
+    if (action==='follow' || action==='visit') fields+=
+      '<label>任务事项<input name="title" required maxlength="230" placeholder="'+(action==='visit'?'如 到店演示新品':'如 核实客户需求')+'"></label>'+
+      '<label>计划时间<input type="datetime-local" required name="due" max="2099-12-31T23:59" value="'+localDate(new Date(Date.now()+3600000))+'"></label>'
+    if (action==='deny' || action==='invalidate') fields+='<label>'+(action==='deny'?'拒联依据':'无效原因')+
+      '<textarea name="proof" required rows="3" maxlength="500"></textarea></label>'
+    editor(bulkActions[action]+' · '+rows.length+' 位',fields,'确认'+bulkActions[action],async data=>{
+      if (action==='segment') data.tags=data.tags.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)
+      if (data.due) data.due=Math.floor(Date.parse(data.due)/1000)
+      const res=await api('/crm/bulk',{method:'POST',body:{action,items,...data}})
+      return async()=>{
+        chosen.clear()
+        toast(bulkActions[action]+'已完成，共 '+res.count+' 位')
+        await Promise.all([reload(),inDetail && openLead(rows[0].id,true)])
+      }
+    })
+  }
   async function loadRouting() {
     routing = await api('/crm/routing')
     const el = main.querySelector('[data-crm="claim"]')
@@ -246,16 +348,18 @@ export function mountLeads(root, ctx) {
   }
   const values = () => {
     const query = new URLSearchParams()
-    for (const [key, value] of new FormData(filters)) if (value) query.set(key, key === 'high' ? 'true' : value)
+    for (const [key, value] of new FormData(filters)) if (value.trim()) query.set(key, value.trim())
+    if (batch.length) query.set('ids',batch.join(','))
     return query
   }
   function row(r) {
-    return '<tr data-open="' + Number(r.id) + '"><td><div class="crm-id"><span class="crm-initial">' +
-      esc([...label(r)][0]) + '</span><div>' + btn('lead-' + r.id, label(r),'','crm-name') +
+    return '<tr data-open="' + Number(r.id) + '"><td><div class="crm-id"><label class="crm-high"><input type="checkbox" data-pick="'+
+      Number(r.id)+'" aria-label="选择'+esc(label(r))+'"></label><div>' + btn('lead-' + r.id, label(r),'','crm-name') +
       '<small>' + esc([r.company ? r.name : '',r.city].filter(Boolean).join(' · ') || r.source) + '</small>' +
       (r.group_name || r.tags.length ? '<small class="crm-segment">'+esc([r.group_name,...r.tags.slice(0,2)].filter(Boolean).join(' · '))+'</small>' : '') + '</div></div></td>' +
       '<td>' + esc(r.phone || r.channel_id || '暂无') + '<small>' + esc(r.phone && r.channel_id ? r.channel_id : r.source) + '</small></td>' +
-      '<td title="' + esc(r.reason) + '">' + scoreTag(r) + '</td><td>' + stageTag(r.stage) + '</td>' +
+      '<td title="' + esc(r.reason) + '">' + scoreTag(r) + '</td><td>' + stageTag(r.stage) +
+      (r.lifecycle==='lead'?'':'<small>'+lifeTag(r.lifecycle)+'</small>')+'</td>' +
       '<td>' + permitTag(r.permission) + '</td><td>' + (r.in_pool?tag('待领取','amber'):esc(owner(r.owner))) +
       (r.overdue?'<small>'+tag(r.overdue+' 项逾期','red')+'</small>':'')+'</td>' +
       '<td><small>' + esc(date(r.updated)) + '</small></td><td>' + btn('lead-' + r.id, '跟进','chevron-right','crm-link crm-reverse') + '</td></tr>'
@@ -276,6 +380,10 @@ export function mountLeads(root, ctx) {
         return reload()
       }
       count.textContent = res.total + ' 位'
+      currentPage=res.items
+      for (const [id,version] of chosen) if (!currentPage.some(r=>r.id===id && r.version===version)) chosen.delete(id)
+      if (preselect) currentPage.forEach(r=>chosen.set(r.id,r.version))
+      preselect=false
       results.innerHTML = res.total ?
         '<div class="crm-scroll"><table><thead><tr><th>客户名称</th><th>联系方式</th><th>意向评分</th><th>销售阶段</th>' +
         '<th>联系授权</th><th>负责人</th><th>最近更新</th><th>操作</th></tr></thead><tbody>' +
@@ -283,10 +391,14 @@ export function mountLeads(root, ctx) {
         active ? empty('search','没有匹配的客户','可以更换关键词或调整筛选条件。',btn('clear','清空筛选')) :
         empty('users-round','建立第一份客户档案','手工新增客户，或在获客工作区批量导入已有名单。',
           btn('create','新增客户','user-round-plus','btn primary'))
+      updateSelection()
       icons()
     } catch (error) {
       if (!area.isConnected || ticket !== request) return
       count.textContent = ''
+      currentPage=[]
+      chosen.clear()
+      updateSelection()
       results.innerHTML = empty('circle-alert','无法读取客户', error.message, btn('reload','重试','refresh-ccw'))
       icons()
     }
@@ -394,6 +506,12 @@ export function mountLeads(root, ctx) {
       (r.deal_cents==null?'成交金额未登记':'成交金额 ¥'+(r.deal_cents/100).toLocaleString('zh-CN',{minimumFractionDigits:2}))+
       (r.won_at?' · '+esc(date(r.won_at)):'')+'</div>':''
     return (profile?'<div class="crm-wrap">'+profile+'</div>':'') + (custom?'<div class="crm-custom">'+custom+'</div>':'')+won+
+      '<small>线索来源 · '+esc(r.sources.join(' / '))+'</small>'+
+      (r.lifecycle==='invalid'?'<div class="crm-warning">无效原因 · '+esc(r.invalid_reason)+'。已暂停主动触达。</div>':'')+
+      '<div class="crm-wrap"><button type="button" class="btn sm" data-growth-lead="'+Number(r.id)+'">AI 客户分析与触达</button>'+
+      (r.lifecycle==='lead'?btn('bulk-customer','转为正式客户','badge-check','crm-link'):'')+
+      (r.lifecycle==='invalid'?btn('bulk-restore','恢复有效','rotate-ccw','crm-link'):btn('bulk-invalidate','标记无效','ban','crm-link crm-red'))+
+      (admin && !r.in_pool && r.lifecycle!=='invalid'?btn('pool','转入公海','users-round','crm-link'):'')+'</div>'+
       '</div><section class="crm-identities"><div class="crm-split"><strong>渠道身份与授权</strong>'+
       btn('identity','登记渠道','plus','btn')+'</div>'+
       (r.in_pool?'<div class="crm-note">客户正在公海等待领取，暂停主动触达。</div>':'')+
@@ -407,6 +525,7 @@ export function mountLeads(root, ctx) {
           permitTag(status)+(x.verified?tag('平台核实','blue'):'')+'</div>'+
           (service?'':btn('identity-'+index,'修改','pencil','crm-link'))+'</div><span>'+esc(x.target)+'</span>'+
           (service?'<small>该身份随官方咨询绑定，不授予站外营销权限。</small>':
+            (x.bound_account?'<small>限原咨询账号 · '+esc(ctx.accounts?.find(a=>a.id===x.bound_account)?.name || '#'+x.bound_account)+'</small>':'')+
             '<small>'+esc([x.scope,x.expires?'有效至 '+date(x.expires):''].filter(Boolean).join(' · ') || '未登记授权范围')+'</small>'+
             (x.proof?'<details><summary>查看依据</summary><p>'+esc(x.proof)+'</p></details>':'')+
             (enabled?'<div class="crm-wrap">'+(x.channel==='人工电话'?phoneLinks(x):btn('out-'+x.channel,'创建触达任务','send','crm-link'))+'</div>':''))+
@@ -462,12 +581,11 @@ export function mountLeads(root, ctx) {
       '<div class="crm-inner"><div class="crm-profile"><div class="crm-split"><div class="crm-id">' +
       '<span class="crm-initial">' + esc([...label(r)][0]) + '</span><div><h2>' + esc(label(r)) + '</h2><small>' +
       esc([r.company ? r.name : '',r.city,r.source].filter(Boolean).join(' · ')) + '</small></div></div>' +
-      btn('edit','编辑','pencil') + '</div><div class="crm-wrap">' + stageTag(r.stage) + scoreTag(r) + permitTag(r.permission) +
+      btn('edit','编辑','pencil') + '</div><div class="crm-wrap">' + lifeTag(r.lifecycle) + stageTag(r.stage) + scoreTag(r) + permitTag(r.permission) +
       '<small>' + esc(owner(r.owner)) + ' 负责</small></div><div class="crm-contacts"><div>联系电话<b>' +
       esc(r.phone || '未填写') + '</b></div><div>社媒账号<b>' + esc(r.channel_id || '未填写') + '</b></div></div>' +
       '<details><summary>需求与评分理由</summary><p>' + esc(r.note || '暂无需求备注') +
       '</p><p>评分依据 · ' + esc(r.reason) + '</p></details>' +
-      (admin && !r.in_pool?'<div>'+btn('pool','转入公海','users-round','crm-link')+'</div>':'')+
       channelPanel(r) +
       '<section class="crm-tasks"><div class="crm-split"><strong>待办任务 · ' + openTasks.length +
       '</strong>' + btn('task','新建任务','plus','crm-link') + '</div>' +
@@ -547,6 +665,7 @@ export function mountLeads(root, ctx) {
     const refresh = () => Promise.all([openLead(r.id,true), reload()])
     if (b.dataset.task) return toggleTask(b,refresh)
     if (!id) return
+    if (id.startsWith('bulk-')) return applyBulk(id.slice(5),[r],true)
     if(id==='identity' || id.startsWith('identity-')){
       const channel=id==='identity'?undefined:r.identities[Number(id.slice(9))]?.channel
       return identityEditor(r,channel).catch(e=>showError(panel.querySelector('.crm-identities'),e))
@@ -626,7 +745,14 @@ export function mountLeads(root, ctx) {
     finally { b.disabled = false; delete compose.dataset.busy }
   }
 
-  const fromFirst = () => { page = 1; return reload() }
+  function growthChanged(e) {
+    if (e.detail?.kind !== 'lead' || !area.isConnected) return
+    reload()
+    const id = Number(e.detail.id)
+    if (panel.open && detail?.lead.id === id) openLead(id,true)
+  }
+  root.addEventListener('growth-change',growthChanged)
+  const fromFirst = () => { page = 1; chosen.clear(); return reload() }
   filters.onsubmit = e => { e.preventDefault(); fromFirst() }
   filters.onchange = e => { if (e.target.type !== 'search') fromFirst() }
   filters.oninput = e => {
@@ -635,6 +761,7 @@ export function mountLeads(root, ctx) {
     timer = setTimeout(fromFirst, 240)
   }
   main.onclick = e => {
+    if (e.target.closest('.crm-high')) return
     const b = e.target.closest('button')
     if (!b) {
       const row = e.target.closest('tr[data-open]')
@@ -642,12 +769,19 @@ export function mountLeads(root, ctx) {
       return
     }
     const id = b.dataset.crm
+    if (!id) return
+    if (id==='bulk') return applyBulk(bulkBar.querySelector('select').value,updateSelection())
+    if (id==='export-chosen' || id==='export-all') return exportLeads(b,id==='export-chosen'?updateSelection():null)
+    if (id==='import') return go('acquire',{source:'file'})
     if (id==='routing' || id==='claim') return routingAction(id,b)
     if (id === 'clear') {
       filters.reset()
+      batch=[]
+      preselect=false
       filters.elements.high.checked = false
       fromFirst()
     } else if (id === 'prev' || id === 'next') {
+      chosen.clear()
       page += id === 'prev' ? -1 : 1
       reload()
       main.scrollIntoView({block:'start'})
@@ -660,8 +794,9 @@ export function mountLeads(root, ctx) {
   reload()
   if (Number(params.id) > 0) openLead(params.id)
   else if (params.create) edit()
-  const interval = setInterval(()=>{if (area.isConnected && !document.hidden && !panel.open && !area.querySelector('.crm-modal[open]'))reload()},60000)
+  const interval = setInterval(()=>{if (area.isConnected && !document.hidden && !panel.open && !chosen.size && !area.querySelector('.crm-modal[open]'))reload()},60000)
   return () => {
+    root.removeEventListener('growth-change',growthChanged)
     clearInterval(interval)
     clearTimeout(timer)
     ticket++

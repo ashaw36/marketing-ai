@@ -18,8 +18,8 @@ def prepared():
     addr=urlparse(os.getenv('DELIVERY_URL',''))
     return bool(addr.hostname and not addr.username and (addr.scheme=='https' or (addr.scheme=='http' and addr.hostname in ('127.0.0.1','localhost'))) and len(os.getenv('FLOW_WEBHOOK_SECRET',''))>=32)
 
-def route(c,a):
-    if release.LEVEL>=4 and a['channel']=='抖音':
+def route(c,a,kind="publish"):
+    if release.LEVEL>=4 and kind=='publish' and a['channel']=='抖音':
         import publishing
         link=publishing.binding(c,a['id'])
         if link:return '抖音直连' if publishing.token(link) else ''
@@ -49,8 +49,8 @@ def jobs(u=Depends(current)):
             ORDER BY j.id DESC LIMIT 500""",*params)
         routes={}
         for row in rows:
-            key=row['account']
-            if key not in routes:routes[key]=route(c,get(c,'accounts',key))
+            key=(row['account'],row['kind'])
+            if key not in routes:routes[key]=route(c,get(c,'accounts',key[0]),key[1])
             row['route']=routes[key]
         return rows
 
@@ -85,14 +85,19 @@ def create_jobs(b:dict,u=Depends(current)):
                 target=''
                 if i:
                     customer=lead(c,u,i)
-                    target=crm_plus.resolve_target(c,customer,account['channel'],due)
+                    target=crm_plus.resolve_target(c,customer,account['channel'],due,a)
                     versions=b.get('versions')
                     if versions is not None and (not isinstance(versions,dict) or versions.get(str(i))!=customer['version']):
                         fail('客户资料已变化，请重新选择并核对授权',409)
-                result.append(c.execute("""INSERT INTO jobs(key,kind,account,lead,title,body,video_id,status,creator,due,created,sent_to)
-                    VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?)""",(secrets.token_hex(16),kind,a,i,title,body,video_id,u['id'],due,now(),target)).lastrowid)
+                result.append(submit(c,u,kind,a,i,title,body,due,target,video_id))
         log(c,u,'提交审核',len(result))
     return {'ids':result}
+
+def submit(c,u,kind,account,lead_id,title,body,due,target,video_id=None):
+    """Enqueue a validated, immutable draft in the caller's write transaction."""
+    return c.execute("""INSERT INTO jobs(key,kind,account,lead,title,body,video_id,status,creator,due,created,sent_to)
+        VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?)""",(secrets.token_hex(16),kind,account,lead_id,title,body,
+        video_id,u['id'],due,now(),target)).lastrowid
 
 def verify_job(c,j):
     if j['video_id']:
@@ -105,7 +110,7 @@ def verify_job(c,j):
     if j['lead']:
         r=get(c,'leads',j['lead'])
         channel=get(c,'accounts',j['account'])['channel']
-        if crm_plus.resolve_target(c,r,channel,j['due'])!=j['sent_to']:fail('联系信息已变更')
+        if crm_plus.resolve_target(c,r,channel,j['due'],j['account'])!=j['sent_to']:fail('联系信息已变更')
 
 @router.post('/jobs/review')
 def review(b:dict,u=Depends(current)):
@@ -135,8 +140,8 @@ def review(b:dict,u=Depends(current)):
                 if j['status']!='pending':fail('任务状态已变化，请刷新后重试')
                 verify_job(c,j)
                 if action=='approve':
-                    if not route(c,get(c,'accounts',j['account'])):fail('未配置可用的投递渠道，请选择人工处理')
-                    if release.LEVEL>=4:
+                    if not route(c,get(c,'accounts',j['account']),j['kind']):fail('未配置可用的投递渠道，请选择人工处理')
+                    if release.LEVEL>=4 and j['kind']=='publish':
                         import publishing
                         publishing.verify_job(c,j)
                     status,msg='queued','等待到期提交'
@@ -159,10 +164,10 @@ def tick():
         if not j:return
         try:
             verify_job(c,j)
-            if release.LEVEL>=4:
+            if release.LEVEL>=4 and j['kind']=='publish':
                 import publishing
                 publishing.verify_job(c,j)
-            if not route(c,get(c,'accounts',j['account'])):fail('渠道配置失效，未投递')
+            if not route(c,get(c,'accounts',j['account']),j['kind']):fail('渠道配置失效，未投递')
         except HTTPException as e:
             c.execute("UPDATE jobs SET status='cancelled',result=? WHERE id=?",(str(e.detail)[:260],j['id']))
             return
@@ -173,7 +178,7 @@ def tick():
         payload=dict(job_id=j['key'],kind=j['kind'],channel=a['channel'],account=a['remote_id'],target=j['sent_to'],
             title=j['title'],body=j['body'],has_video=bool(j['video_id']))
         direct=None
-        if release.LEVEL>=4:
+        if release.LEVEL>=4 and j['kind']=='publish':
             import publishing
             direct=publishing.dispatch(j,a,payload)
         if release.LEVEL>=5 and direct is None:
@@ -224,6 +229,9 @@ async def webhook(request:Request):
         elif j['lead']:
             channel=get(c,'accounts',j['account'])['channel']
             incoming(c,j['lead'],channel,'通话记录' if kind=='call' else '客户消息','退订' if kind=='unsubscribe' else msg)
+            if release.LEVEL>=10 and kind=='reply' and b.get('can_store_contact') is True:
+                import growth
+                growth.capture_contact(c,j['lead'],msg)
         else:fail('此任务无关联客户')
         log(c,'渠道','回执 '+kind,j['id'])
     return {'ok':True}

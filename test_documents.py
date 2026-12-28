@@ -96,3 +96,22 @@ class DocumentTests(unittest.TestCase):
                 maintenance.restore(archive,restored)
                 with patch.object(store,'ROOT',restored):
                     with store.db() as c:self.assertEqual(store.get(c,'docs',1)['body'],'历史资料')
+
+    def test_legacy_presenter_backup_upgrades_and_retains_strict_table_check(self):
+        with patch.object(store,'ROOT',self.base/'v7'):
+            with patch.object(release,'LEVEL',7):
+                store.initialize()
+                with store.db(True) as c:
+                    c.execute('DROP TABLE presenter_registry')
+                archive=maintenance.backup(store.ROOT,self.base/'snapshots')
+                with store.db(True) as c:
+                    c.execute('DROP TABLE presenter_jobs')
+                with self.assertRaises(maintenance.BackupError):
+                    maintenance.backup(store.ROOT,self.base/'incomplete')
+            restored=self.base/'restored-v7'
+            maintenance.restore(archive,restored)
+            with patch.object(store,'ROOT',restored):
+                store.initialize()
+                with store.db() as c:
+                    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],release.LEVEL)
+                    self.assertEqual(c.execute('SELECT count(*) FROM presenter_registry').fetchone()[0],0)

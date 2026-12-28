@@ -1,9 +1,19 @@
 const sourceNames={local:'离线整理',qcc:'企查查',company:'授权企业库',social:'授权社媒'}
 const kinds={comments:'评论',works:'作品',business:'企业'}
+const modes={keyword:'关键词拓客',benchmark:'对标账号拓客',video:'指定视频拓客',followers:'粉丝拓客',own:'自有账号获客'}
+const channels={amap:'地图找门店',company:'企业获客',social:'社媒获客'}
+const events={comment:'评论',message:'私信',form:'留资表单',follower:'新增关注',work:'作品'}
+const instructions={
+ keyword:'按检索词获取授权范围内的作品或评论，系统按意向词匹配原文。',
+ benchmark:'跟踪目标账号新作品的评论。服务需提供作品编号、评论与增量游标。',
+ video:'支持抖音、小红书、快手和视频号。仅保留 HTTPS 地址中的主机与作品路径。',
+ followers:'按授权渠道提供的新增关注记录整理。仅关注不代表有意向或同意联系。',
+ own:'读取已登记账号的评论、私信与留资表单。仅在社媒服务授予保存权限后保留联系方式。'
+}
 const demo='@体验店A：咖啡机多少钱？\n@体验店A：下周想预约演示，有现货吗？\n@门店B：暂不采购\n@门店C：确定采购三台，能否本月送达？\n@门店D：不要再联系'
 const ratio=(a,b)=>b?Math.round(100*a/b)+'%':'—'
 
-export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
+export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons,go,params={},accounts=[]}){
  const $=s=>root.querySelector(s)
  const read=path=>api('/prospect'+path)
  const send=(path,body,method='POST')=>api('/prospect'+path,{method,body})
@@ -12,50 +22,118 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
  const button=(action,label,css='btn')=>`<button type="button" data-pro="${action}" class="${css}">${label}</button>`
  const budget=q=>`<span class="tag gray">团队今日检索 ${q.used} / ${q.limit} 次</span>`
  let index, id=0, tab='商机检索', page=1, q='', mode='', data, busy=false
- let selection=new Set(), targetOwner=''
+ let selection=new Set(), targetOwner='', brief={}
+ const field=name=>$('[name='+name+']')
+ const list=name=>field(name).value.split(/[,，、;；]/).map(t=>t.trim()).filter(Boolean)
+ const ownAccounts=accounts.filter(a=>['抖音','快手','视频号','小红书'].includes(a.channel))
  root.className='prospect stack'
  function frame(html){
   root.innerHTML=`<div class="row between"><div class="tabs-flow">${['商机检索','成交话术'].map(t=>button(t,t,t===tab?'on':'')).join('')}</div>
-    ${tab==='商机检索'?button('new','＋ 新建方案'):jump('knowledge','打开知识库','book-open-text')}</div>${html}`
+    ${tab==='商机检索'?`<div class="row"><button class="btn" data-growth-list="all">收藏与目标名单</button>
+    <button class="btn" data-growth-list="draft">私信草稿</button>${id?button('new','＋ 新建方案','btn primary'):''}</div>`:jump('knowledge','打开知识库','book-open-text')}</div>${html}`
   icons()
  }
  function reset(){
   page=1;q='';mode='';targetOwner='';selection.clear()
  }
- async function start(wanted){
+ function briefView(b,action=false){
+  if(!b?.channels?.length)return ''
+  return `<div class="inset stack thin"><div class="row between"><strong>产业链建议</strong><span class="tag gray">${b.origin==='model'?'模型分析':'本机规则'}</span></div>
+  <p><span class="quiet">上游供应　</span>${esc(b.upstream.join('、'))}</p>
+  <p><span class="quiet">下游客户　</span>${esc(b.downstream.join('、'))}</p>
+  <div class="row"><span class="quiet">推荐渠道</span>${b.channels.map((k,n)=>action?button('use-'+k,channels[k],n?'btn sm':'btn sm primary'):`<span class="tag">${channels[k]}</span>`).join('')}</div>
+  ${action?'<p class="hint">地图使用第一个检索词。点击企业或社媒可在下方继续设置任务。</p>':''}</div>`
+ }
+ async function start(wanted,preset={}){
   index=await read('')
   id=wanted??index.plans[0]?.id??0
   reset()
   if(id)return load()
+  brief={}
+  const entry=preset.tab,source=entry==='company'?companySource():entry==='social'?'social':'local'
+  const fill=k=>esc(preset[k]||'')
   frame(`<div class="workspace"><section class="card pad stack">
-   <div class="row between"><h2>新建检索方案</h2>${budget(index.quota)}</div>
-   <label class="field">一句话描述目标<input name="need" maxlength="240" placeholder="例如，帮我找成都需要采购咖啡机的咖啡店"></label>
+   <div class="row between"><h2>${channels[entry]||'一句话找客户'}</h2>${budget(index.quota)}</div>
+   <label class="field">需要寻找什么客户？<input name="need" maxlength="240" value="${fill('need')}" placeholder="例如，我卖咖啡机，想找成都准备开业的咖啡店"></label>
+   <div class="row">${button('suggest','分析产业链与获客渠道','btn primary')}${button('example','载入示例')}</div>
+   ${index.configured.model?'<label class="row hint"><input type="checkbox" name="use_model">将需求、地区和行业交给已配置模型分析</label>':'<p class="hint">使用本机行业规则，建议可修改。配置模型后可选择 AI 分析。</p>'}
+   <div id="prospect-brief" hidden></div>
+   <div class="divider-flow"></div>
+   <h3>设置获客任务</h3>
    <div class="grid2">
-    <label class="field">数据来源<select name="source">${options(Object.fromEntries(Object.entries(sourceNames).map(([k,v])=>[k,v+(index.configured[k]?'':' · 未配置')])),'local')}</select></label>
+    <label class="field">数据来源<select name="source">${options(Object.fromEntries(Object.entries(sourceNames).map(([k,v])=>[k,v+(index.configured[k]?'':' · 未配置')])),source)}</select></label>
     <label class="field">内容类型<select name="kind">${options(kinds,'comments')}</select></label>
-    <label class="field">地区<input name="region" maxlength="40" placeholder="可选，如成都"></label>
-    <label class="field">平台名称<input name="platform" maxlength="40" placeholder="查询社媒时必填"></label>
+    <label class="field">地区<input name="region" maxlength="40" value="${fill('region')}" placeholder="可选，如成都"></label>
+    <label class="field">企业所属行业<input name="industry" maxlength="80" value="${fill('industry')}" placeholder="如汽车服务"></label>
+    <label class="field">社媒获客方式<select name="mode">${options(modes,preset.mode)}</select></label>
+    <label class="field">平台名称<input name="platform" list="prospect-platforms" maxlength="40" value="${fill('platform')}" placeholder="查询社媒时必填"></label>
+    <datalist id="prospect-platforms"><option>抖音</option><option>小红书</option><option>快手</option><option>视频号</option></datalist>
+    <label class="field"><span id="prospect-target-label"></span><input name="target" maxlength="1500" value="${fill('target')}"></label>
+    <label class="field">已登记账号<select name="account"><option value="">选择自有账号</option>${options(Object.fromEntries(ownAccounts.map(a=>[a.id,a.channel+' · '+a.name])),ownAccounts.find(a=>a.channel===preset.platform&&a.remote_id===preset.target)?.id)}</select></label>
    </div>
-   <div class="row between">${button('suggest','生成检索词')}<span class="hint">本机提取，保存前可修改</span></div>
-   <label class="field">检索词<input name="words" placeholder="最多 6 组，用逗号隔开"></label>
-   <div class="row">${button('save','保存方案','btn primary')}${button('example','载入示例')}</div>
-   <p class="hint">保存不会调用外部平台。选择离线整理后，可粘贴评论或导入已获授权的表格。</p>
+   <p class="hint" id="prospect-guidance"></p>
+   <label class="field">检索词<input name="words" value="${fill('keyword')}" placeholder="最多 6 组，用逗号隔开"></label>
+   <label class="field">评论区意向词<input name="intent" placeholder="例如，报价，求推荐，预约。最多 20 组"></label>
+   <div id="prospect-offline" class="row inset" hidden><p class="hint">此接口未配置，可先保存，或使用自有数据。</p>${button('offline','切换离线整理','btn sm')}</div>
+   <div class="row">${button('save','确认并保存获客任务','btn primary')}</div>
+   <p class="hint">保存后另行执行检索。离线整理支持粘贴评论或导入已获授权的表格。</p>
   </section><div class="stack"><section class="card pad stack"><h3>已保存的方案</h3>
   ${index.plans.map(p=>`<button type="button" class="t-row" data-pro="open" data-id="${p.id}"><span class="summary">${esc(p.need)}<br><span class="hint">${sourceNames[p.source]} · ${esc(p.creator)}</span></span><span class="tag">${p.count} 条</span></button>`).join('')||'<p class="muted">还没有方案。点击「载入示例」可直接体验评论整理和意向复核。</p>'}
-  </section><section class="card pad stack thin"><h3>数据使用范围</h3><p class="hint">请仅整理企业有权处理的内容。检索结果须先标注意向，再选择是否转入客户管理。入库不会授予营销权限。</p></section></div></div>`)
+  </section><section class="card pad stack thin"><h3>入库与联系权限</h3><p class="hint">请仅处理已获授权的数据。社媒意向评论和自有私信、留资可自动进入统一线索池。其他商机先复核。入库不授予营销权限，私信草稿由管理员审核后排期。</p></section></div></div>`)
+  sourceChanged()
  }
+ function companySource(){return !index.configured.company&&index.configured.qcc?'qcc':'company'}
  function sourceChanged(){
-  const s=$('[name=source]').value
-  $('[name=kind]').innerHTML=options(s==='local'?kinds:s==='social'?{comments:'评论',works:'作品'}:{business:'企业'})
-  $('[name=platform]').disabled=['qcc','company'].includes(s)
+  const s=field('source').value
+  field('kind').innerHTML=options(s==='local'?kinds:s==='social'?{comments:'评论或咨询',works:'作品'}:{business:'企业'},field('kind').value)
+  fieldsChanged()
+ }
+ function fieldsChanged(){
+  const s=field('source').value,k=field('kind').value,m=k==='comments'?field('mode').value:'keyword'
+  const own=s==='social'&&m==='own'
+  function show(name,on){
+   field(name).closest('label').hidden=!on
+   field(name).disabled=!on
+  }
+  show('industry',k==='business')
+  show('platform',k!=='business'&&!own)
+  show('mode',k==='comments')
+  show('target',m!=='keyword'&&!own)
+  show('account',own)
+  show('intent',k==='comments'&&m!=='followers')
+  show('words',m==='keyword')
+  $('#prospect-target-label').textContent=m==='video'?'视频分享链接':m==='own'?'自有账号 ID':'对标账号 ID'
+  field('target').placeholder=m==='video'?'https://…':'填写平台账号 ID'
+  $('#prospect-offline').hidden=index.configured[s]
+  $('#prospect-guidance').textContent=k==='business'?(s==='qcc'?'企查查将地区、行业与检索词合并模糊查询。':s==='local'?'请导入已按地区、行业筛选的授权企业表格。':'按地区、行业与检索词请求授权企业库，筛选精度取决于服务方。'):
+   k==='works'?'作品用于发现线索，作者表述不作采购意向判断。':
+   own&&!ownAccounts.length?'请先在账号管理登记自有账号，或切换为离线整理。':instructions[m]
  }
  function inputData(){
-  return Object.fromEntries(['need','source','kind','region','platform'].map(k=>[k,$('[name='+k+']').disabled?'':$('[name='+k+']').value.trim()]))
+  const body=Object.fromEntries(['need','source','kind','region','industry','platform','target','mode'].map(k=>[k,field(k).disabled?'':field(k).value.trim()]))
+  body.mode||='keyword'
+  if(!field('account').disabled){
+   const a=ownAccounts.find(a=>String(a.id)===field('account').value)
+   body.platform=a?.channel||'';body.target=a?.remote_id||''
+  }
+  return body
  }
- async function suggest(){
-  const result=await send('/suggest',inputData())
-  $('[name=region]').value=result.region
-  $('[name=words]').value=result.keywords.join('，')
+ async function suggest(offline=false){
+  const {need,region,industry,kind}=inputData()
+  if(!need)throw new Error('请先描述要寻找的客户')
+  const result=await send('/suggest',{need,region,industry,kind,use_model:!offline&&field('use_model')?.checked===true})
+  if(field('need').value.trim()!==need)return
+  const values={region:result.region,industry:result.industry,words:result.keywords.join('，'),intent:result.intent_words.join('，')}
+  for(const [name,value] of Object.entries(values)){
+   const input=field(name)
+   if(input.value!==value||!input.value)input.dataset.generated=value
+   input.value=value
+  }
+  const {upstream,downstream,channels,origin}=result
+  brief={upstream,downstream,channels,origin}
+  $('#prospect-brief').innerHTML=briefView(brief,true)
+  $('#prospect-brief').hidden=false
+  if(result.notice)toast(result.notice)
  }
  function controls(p){
   if(p.source==='local')return `<label class="field">原始记录<textarea id="prospect-text" placeholder="每行一条，使用 @账号：内容 标识同一人的多轮评论"></textarea></label>
@@ -63,10 +141,10 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
    <div class="row">${button('collect','整理商机','btn primary')}${p.kind==='comments'?button('paste','载入示例'):''}</div>
    <p class="hint">表格与粘贴内容二选一。企业记录请使用含企业名称的表格。相同平台内，用 @账号 或「社媒账号」合并多轮评论。</p>`
   const configured=index.configured[p.source]
-  return `<div class="grid2"><label class="field">查询范围<select id="prospect-word"><option value="">全部检索词 · ${p.keywords.length} 次</option>${options(Object.fromEntries(p.keywords.map(w=>[w,w])))}</select></label>
+  return `<div class="grid2"><label class="field">查询范围<select id="prospect-word">${p.target?'<option value="">指定目标 · 1 次</option>':`<option value="">全部检索词 · ${p.keywords.length} 次</option>${options(Object.fromEntries(p.keywords.map(w=>[w,w])))}`}</select></label>
    <label class="field">页码<input id="prospect-page" type="number" min="1" max="100" value="1"></label></div>
-   ${configured?`<div class="row">${button('search','执行检索','btn primary')}<span class="hint">每个词每页扣减 1 次预算</span></div>`:'<div class="inset hint">此接口未配置，请联系管理员开通授权，或新建离线方案。</div>'}
-   ${p.source==='social'?`<p class="hint">第一页使用增量游标，其余页面按页码查询。定时按所有检索词读取一页，失败后暂停。</p>
+   ${configured?`<div class="row">${button('search','执行检索','btn primary')}<span class="hint">${p.target?'指定目标':'每个词'}每页扣减 1 次预算</span></div>`:`<div class="inset row hint">此接口未配置，请联系管理员开通授权。${button('copy-local','复制为离线方案','btn sm')}</div>`}
+   ${p.source==='social'?`<p class="hint">第一页按服务返回的游标增量读取，其余页面按页码查询。定时每轮读取${p.target?'一页':'每个词的第一页'}，失败后暂停。</p>
    ${admin&&configured?`<div class="row"><select aria-label="定时间隔" id="prospect-schedule">${options({0:'关闭定时',30:'每 30 分钟',60:'每小时',180:'每 3 小时',360:'每 6 小时',1440:'每天'},p.interval_min)}</select>${button('schedule','保存定时')}</div>`:''}
    ${p.interval_min?`<div class="hint">下次检索 ${fmt(p.next_run)}</div>`:''}`:''}`
  }
@@ -80,14 +158,16 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
   const switcher=index.plans.map(t=>`<option value="${t.id}" ${t.id===id?'selected':''}>#${t.id} · ${esc(t.need)} · ${esc(t.creator)}</option>`).join('')
   frame(`<div class="row"><select aria-label="切换检索方案" id="prospect-switch">${switcher}</select>${budget(quota)}${button('refresh','刷新')}${button('delete','删除方案','flat danger')}</div>
   <div class="grid2"><section class="card pad stack thin">
-   <div class="row between"><h3>${sourceNames[p.source]} · ${kinds[p.kind]}</h3><span class="hint">${esc([p.region,p.platform].filter(Boolean).join(' · '))}</span></div>
-   <div class="row">${p.keywords.map(w=>`<span class="tag">${esc(w)}</span>`).join('')}</div>
+   <div class="row between"><h3>${sourceNames[p.source]} · ${p.kind==='comments'?modes[p.mode]:kinds[p.kind]}</h3><span class="hint">${esc([p.region,p.industry,p.platform].filter(Boolean).join(' · '))}</span></div>
+   ${p.target?`<p class="copy-text">${esc(p.target)}</p>`:`<div class="row">${p.keywords.map(w=>`<span class="tag">${esc(w)}</span>`).join('')}</div>`}
+   ${p.intent_words.length?`<p class="hint">意向词 · ${esc(p.intent_words.join('、'))}　已匹配 ${s.matched} 组</p>`:''}
+   ${p.brief.channels?`<details><summary>查看产业链与渠道建议</summary>${briefView(p.brief)}</details>`:''}
    ${controls(p)}
   </section><section class="card pad stack">
    <div class="row between"><h3>意向复核</h3><span class="hint">已标注 ${count} / ${s.n} 条</span></div>
    <div class="grid2">${metric('高意向 ≥ 70 分',s.hot)}${metric('判断准确率',ratio(s.tp+s.tn,count))}${metric('高意向精确率',ratio(s.tp,s.tp+s.fp))}${metric('有效召回率',ratio(s.tp,s.tp+s.fn))}</div>
    <div class="hint">命中 ${s.tp} · 误判 ${s.fp} · 漏判 ${s.fn} · 正确排除 ${s.tn}<br>仅按本方案已标注样本计算。企业与作品不推断购买意向，需人工判断。</div>
-   ${history.length?`<details><summary>近期检索 · ${esc(history[0].outcome)}</summary><div class="scroll-flow">${history.map(r=>`<p class="hint">${fmt(r.created)} · ${esc(r.keyword)} 第 ${r.page} 页 · ${r.outcome} ${r.total!=null?'返回 '+r.total+' 条，新增 '+r.added+' 条':''} ${r.matches!=null?'共匹配 '+r.matches+' 条':''}</p>`).join('')}</div></details>`:''}
+   ${history.length?`<details><summary>近期检索 · ${esc(history[0].outcome)}</summary><div class="scroll-flow">${history.map(r=>`<p class="hint">${fmt(r.created)} · ${p.target?modes[p.mode]:esc(r.keyword)} 第 ${r.page} 页 · ${r.outcome} ${r.total!=null?'返回 '+r.total+' 条，新增 '+r.added+' 条':''} ${r.matches!=null?'共匹配 '+r.matches+' 条':''}</p>`).join('')}</div></details>`:''}
   </section></div><section class="card pad stack" id="prospect-list"></section>`)
   if(example&&$('#prospect-text'))$('#prospect-text').value=demo
   drawList()
@@ -98,18 +178,20 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
   const ready=refs.filter(r=>r.label==='有效'&&!r.imported&&!r.blocked)
   $('#prospect-list').innerHTML=`<div class="row between"><h3>候选商机 <span class="hint">${total} 条</span></h3>
   <div class="row"><input id="prospect-q" type="search" maxlength="120" placeholder="搜索商机和原文" value="${esc(q)}">
-  <select aria-label="筛选商机" id="prospect-mode">${options({'':'全部',hot:'高意向',new:'待标注',yes:'有效',no:'无效',errors:'误判和漏判',blocked:'拒绝联系',imported:'已入库'},mode)}</select>${button('filter','筛选')}</div></div>
+  <select aria-label="筛选商机" id="prospect-mode">${options({'':'全部',matched:'命中意向词',hot:'高意向',new:'待标注',yes:'有效',no:'无效',errors:'误判和漏判',blocked:'拒绝联系',imported:'已入库'},mode)}</select>${button('filter','筛选')}</div></div>
   ${items.length?`<div class="row inset"><label class="row"><input type="checkbox" id="prospect-all" ${refs.length===items.length?'checked':''}>本页全选</label>
    ${button('有效','标为有效','btn sm')}${button('无效','标为无效','btn sm')}${button('清除','清除标注','flat')}
    ${admin?`<select aria-label="客户负责人" id="prospect-owner"><option value="">按默认规则分配</option>${options(Object.fromEntries(users.filter(u=>u.active).map(u=>[u.id,u.name])),targetOwner)}</select>`:''}
    ${button('入库','有效商机入库（'+ready.length+'）','btn primary')}</div>
    <div class="hint">已选 ${refs.length} 条。仅已标注有效且未拒绝联系的记录可入库，联系方式授权另行核对。</div>
    ${items.map(r=>`<div class="job"><input type="checkbox" aria-label="选择商机 ${r.id}" data-candidate="${r.id}" ${selection.has(r.id)?'checked':''}>
-   <div class="stack"><div class="row"><strong>${esc(r.data.company||r.data.name||r.data.channel_id||'未署名')}</strong><span class="hint">${esc([r.data.city,r.data.source,r.data.phone].filter(Boolean).join(' · '))}</span>
+   <div class="stack"><div class="row"><strong>${esc(r.data.company||r.data.name||r.data.channel_id||'未署名')}</strong><span class="hint">${esc([r.data.city,r.data.source,r.data.phone,r.data.wechat?'微信 '+r.data.wechat:''].filter(Boolean).join(' · '))}</span>
    <span class="tag ${r.score>=70?'gold':'gray'}">${r.score} 分</span>${r.label?`<span class="tag">${r.label}</span>`:''}${r.blocked?'<span class="danger">拒绝联系</span>':''}
-   ${r.lead?jump('leads','查看客户','arrow-right',{id:r.lead},'flat'):r.imported?'已入库':''}</div>
+   ${r.lead?jump('leads','查看客户','arrow-right',{id:r.lead},'flat'):r.imported?'已入库':''}
+   <button type="button" class="btn sm" data-growth-id="${r.id}">详情与获客操作</button></div>
+   ${r.intent_hits.length?`<div class="row"><span class="quiet">命中</span>${r.intent_hits.map(w=>`<span class="tag">${esc(w)}</span>`).join('')}</div>`:''}
    <p class="copy-text">${esc(r.data.note.slice(0,200))}</p><p class="hint">${esc(r.reason)}</p>
-   <details><summary>查看依据与来源 · ${r.turns.length} 条</summary>${r.turns.map(t=>`<div class="inset"><p class="quiet">${esc([fmt(t.timestamp),t.keyword,t.page?'第 '+t.page+' 页':'本地导入',t.ref,t.url].filter(Boolean).join(' · '))}</p><p class="copy-text">${esc(t.text)}</p></div>`).join('')}</details></div></div>`).join('')}
+   <details><summary>查看依据与来源 · ${r.turns.length} 条</summary>${r.turns.map(t=>`<div class="inset"><p class="quiet">${esc([fmt(t.timestamp),events[t.type],data.plan.target?modes[data.plan.mode]:t.keyword,t.page?'第 '+t.page+' 页':'本地导入',t.ref,t.url].filter(Boolean).join(' · '))}</p><p class="copy-text">${esc(t.text)}</p></div>`).join('')}</details></div></div>`).join('')}
    <div class="row right">${page>1?button('prev','上一页'):''}第 ${page} 页${page*20<total?button('next','下一页'):''}</div>`:'<div class="empty-flow">暂无匹配商机。先整理数据，或调整筛选条件。</div>'}`
   icons()
  }
@@ -141,17 +223,51 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
   if(a==='new')return start(0)
   if(a==='open')return start(Number(el.dataset.id))
   if(a==='suggest')return suggest()
+  if(a==='use-amap'){
+   const {region,need}=inputData()
+   return go('acquire',{tab:'amap',region,keyword:list('words')[0]||'',need})
+  }
+  if(a==='use-company'||a==='use-social'||a==='offline'){
+   if(a==='offline'&&!field('account').disabled){
+    const b=inputData()
+    field('platform').value=b.platform
+    field('target').value=b.target
+   }
+   field('source').value=a==='use-company'?companySource():a==='offline'?'local':'social'
+   sourceChanged()
+   field('source').focus()
+   return
+  }
+  if(a==='copy-local'){
+   const {plan:p}=data
+   await start(0,p)
+   field('kind').value=p.kind
+   fieldsChanged()
+   field('words').value=p.keywords.join('，')
+   field('intent').value=p.intent_words.join('，')
+   brief=p.brief
+   $('#prospect-brief').innerHTML=briefView(brief,true)
+   $('#prospect-brief').hidden=!brief.channels
+   return
+  }
   if(a==='example'){
-   $('[name=source]').value='local';sourceChanged()
+   field('source').value='local';sourceChanged()
+   field('kind').value='comments';field('mode').value='keyword';fieldsChanged()
    $('[name=need]').value='寻找成都需要采购咖啡机的咖啡店'
    $('[name=platform]').value='演示评论'
    $('[name=region]').value='成都'
-   return suggest()
+   return suggest(true)
   }
   if(a==='save'){
-   if(!$('[name=words]').value.trim())await suggest()
-   const result=await send('/plans',{...inputData(),keywords:$('[name=words]').value.split(/[,，、;；]/).map(t=>t.trim()).filter(Boolean)})
-   const withDemo=$('[name=platform]').value==='演示评论'
+   const body=inputData(),keywords=field('words').disabled?[]:list('words')
+   if(body.mode==='keyword'&&!keywords.length){
+    await suggest()
+    return toast('建议已生成，核对检索词后再确认保存')
+   }
+   if(body.mode!=='keyword'&&!body.target)throw new Error(body.mode==='video'?'请填写视频链接':'请填写或选择目标账号')
+   body.need||=[body.region,body.industry,body.platform,body.mode==='keyword'?keywords.join('、'):modes[body.mode]].filter(Boolean).join(' · ').slice(0,240)
+   const result=await send('/plans',{...body,keywords,brief,intent_words:field('intent').disabled?[]:list('intent')})
+   const withDemo=body.source==='local'&&body.platform==='演示评论'
    index=await read('');id=result.id;reset();return load(withDemo)
   }
   if(a==='paste'){$('#prospect-text').value=demo;return}
@@ -218,10 +334,30 @@ export async function prospect(root,{api,esc,toast,user,users,fmt,jump,icons}){
  root.onchange=e=>{
   const el=e.target
   if(el.name==='source')sourceChanged()
+  if(el.name==='kind'||el.name==='mode')fieldsChanged()
   if(el.id==='prospect-owner')targetOwner=el.value
   if(el.id==='prospect-switch'){el.dataset.id=el.value;act('open',el)}
   if(el.id==='prospect-all'){selection=new Set(el.checked?data.items.map(r=>r.id):[]);drawList()}
   if(el.dataset.candidate){selection[el.checked?'add':'delete'](Number(el.dataset.candidate));drawList()}
  }
- await start()
+ root.oninput=e=>{
+  if(e.target.name==='need'){
+   brief={}
+   $('#prospect-brief').hidden=true
+   for(const input of root.querySelectorAll('input[data-generated]')){
+    if(input.value===input.dataset.generated)input.value=''
+    delete input.dataset.generated
+   }
+  }
+ }
+ root.addEventListener('growth-change',e=>{
+  const change=e.detail
+  if(!id||tab!=='商机检索'||change?.kind!=='candidate')return
+  const row=data?.items.find(r=>r.id===change.id)
+  if(!row)return
+  Object.assign(row,{version:change.version,imported:change.imported,lead:change.lead})
+  drawList()
+ })
+ if(['company','social','suggest'].includes(params.tab))await start(0,params)
+ else await start()
 }

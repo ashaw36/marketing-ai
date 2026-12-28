@@ -37,8 +37,8 @@ COLUMNS = {
     "company": ("企业名称", "企业", "公司名称", "公司", "单位名称", "单位", "店铺", "门店", "门店名称", "商户名称", "organization"),
     "phone": ("联系电话", "电话", "号码", "联系方式", "手机", "手机号", "手机号码", "电话号码", "联系方式(手机)", "mobile", "tel"),
     "city": ("城市", "所在城市", "地区", "区域", "省市", "所在地", "region"),
-    "source": ("来源", "客户来源", "线索来源", "渠道", "来源渠道", "平台"),
-    "note": ("备注", "评论", "评论内容", "评论原文", "内容", "地址", "需求", "详细地址", "说明", "comment", "address", "notes"),
+    "source": ("来源", "客户来源", "线索来源", "渠道", "来源渠道", "平台", "广告渠道", "投放平台", "广告计划名称"),
+    "note": ("备注", "评论", "评论内容", "评论原文", "内容", "地址", "需求", "详细地址", "说明", "comment", "address", "notes", "表单留言", "客户留言", "咨询内容"),
     "channel_id": ("社媒账号", "社媒帐号", "社交账号", "微信", "微信号", "企业微信", "抖音号", "账号", "用户ID", "wechat", "account"),
 }
 _SOURCES = {"amap": "高德地图", "company": "企业查询", "social": "授权社媒"}
@@ -120,7 +120,7 @@ def _amap_item(item: dict) -> dict:
     }
 
 
-def search(source: str, region: str, keyword: str, page: int = 1) -> list[dict]:
+def search(source: str, region: str, keyword: str, page: int = 1, *, industry: str = "") -> list[dict]:
     """Search one explicitly requested page. No third-party request without credentials."""
     if source not in _SOURCES:
         raise ValueError("请选择高德地图、企业查询或授权社媒")
@@ -164,15 +164,25 @@ def search(source: str, region: str, keyword: str, page: int = 1) -> list[dict]:
             raise RuntimeError(f"{label}接口地址格式不正确") from None
         if target.scheme != "https" or not target.host or target.userinfo or target.fragment:
             raise RuntimeError(f"{label}需配置有效的 HTTPS 接口地址")
+        query = {"region": region, "keyword": keyword, "page": page, "page_size": PAGE_SIZE}
+        if source == "company" and industry:
+            query["industry"] = _text(industry)
+            if not 1 <= len(query["industry"]) <= 80:
+                raise ValueError("请输入 1～80 个字符的行业")
         payload = _query(
             "POST", url, label, headers={"Authorization": "Bearer " + token},
-            json={"region": region, "keyword": keyword, "page": page, "page_size": PAGE_SIZE},
+            json=query,
         )
         items = payload.get("items")
     if not isinstance(items, list) or len(items) > PAGE_SIZE or not all(isinstance(x, dict) for x in items):
         raise RuntimeError(f"{label}返回格式有误，每页应为最多 {PAGE_SIZE} 条线索的列表")
     try:
-        return [_lead(_amap_item(item) if source == "amap" else item, label) for item in items]
+        rows = [_lead(_amap_item(item) if source == "amap" else item, label) for item in items]
+        if source == "company":
+            for row, item in zip(rows, items):
+                if type(item.get("can_export")) is bool:
+                    row["can_export"] = item["can_export"]
+        return rows
     except ValueError:
         raise RuntimeError(f"{label}包含格式不正确的线索，请检查接口返回字段") from None
 
@@ -294,7 +304,10 @@ def parse_table(data: bytes, filename: str) -> list[dict]:
 
 
 _PHONE = re.compile(r"(?<!\d)(?:(?:\+?86[- ]?)?1[3-9]\d[- ]?\d{4}[- ]?\d{4}|0\d{2,3}[- ]?\d{7,8})(?!\d)")
-_ACCOUNT = re.compile(r"(?:微信(?:号)?|vx|wechat|weixin)\s*[:：=]?\s*([a-z0-9][a-z0-9_.-]{4,31})\b", re.I | re.ASCII)
+_ACCOUNT = re.compile(
+    r"(?<![a-z0-9_])(?:(?:微\s*信|v\s*信|vx|wx(?!id_)|wechat|weixin)"
+    r"\s*(?:(?:号码?|账号|帐号|id)\s*)?(?:(?:是|为|叫|is\b)\s*)?(?:[:：=]\s*)?|(?=wxid_))"
+    r"([a-z0-9][a-z0-9_.-]{4,31})\b", re.I | re.ASCII)
 
 
 def parse_comments(text: str, keyword: str = "") -> list[dict]:

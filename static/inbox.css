@@ -54,6 +54,19 @@
 .jw-sales-layout {display:grid;grid-template-columns:minmax(255px,.65fr) minmax(0,1.35fr);align-items:start;gap:18px}
 .jw-sales-layout select {text-overflow:ellipsis}
 .jw-sales-layout textarea {min-height:66px}
+.jw-sales-main,.jw-sales-trial,.jw-sales-fields {min-width:0}
+.jw-sales-fields {display:flex;gap:8px;flex-wrap:wrap}
+.jw-sales-fields label {display:flex;align-items:center;gap:7px;font-size:13px;padding:7px 10px;border-radius:9px;border:1px solid var(--line);cursor:pointer}
+.jw-sales-fields label:has(input:checked){background:#edf7f1;color:#184f3f;border-color:#cce6d8}
+.jw-sales-chat {display:flex;flex-direction:column;gap:10px;max-height:340px;overflow:auto;background:#f6f9f7;padding:14px;border-radius:12px}
+.jw-sales-chat:empty {display:none}
+.jw-sales-chat p {max-width:90%;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid var(--line);padding:11px 14px;border-radius:4px 12px 12px;margin:0;line-height:1.7;font-size:14px}
+.jw-sales-chat .jw-sales-visitor {align-self:flex-end;border-radius:12px 4px 12px 12px;background:var(--primary);color:#fff;border:none}
+.jw-sales-trial [data-trial] input {flex:1 1 180px;min-width:0}
+.jw-sales-trial [data-report],.jw-ib .jw-ib-right header .summary {overflow-wrap:anywhere}
+.jw-sales-trial [data-report]:empty {display:none}
+.kf-detail .jw-ib-facts {max-height:285px;border-bottom:1px solid var(--line)}
+.kf-detail .jw-ib-facts .jw-sales-card {margin:8px 0}
 .jw-sales-docs,.jw-sales-list {display:grid;gap:5px;max-height:280px;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin}
 .jw-sales-docs {border:1px solid var(--line);border-radius:10px;padding:8px}
 .jw-sales-docs label {display:flex;align-items:center;gap:10px;cursor:pointer;padding:8px 10px;border-radius:7px;font-size:13px}
@@ -63,7 +76,7 @@
 .jw-sales-list button:hover,.jw-sales-docs label:hover {background:#eff6f3}
 .jw-sales-list small {font-size:12px;color:var(--muted)}
 .jw-sales-card {padding:17px;display:grid;gap:11px;background:white;border-radius:12px;border:1px solid var(--line);overflow-wrap:anywhere;min-width:0}
-.jw-sales-card dl {display:grid;grid-template-columns:3em minmax(0,1fr);gap:6px;margin:0;font-size:13px}
+.jw-sales-card dl {display:grid;grid-template-columns:4em minmax(0,1fr);gap:6px;margin:0;font-size:13px}
 .jw-sales-card dt {color:var(--muted)}
 .jw-sales-card dd {margin:0}
 .jw-sales-card .jw-sales-next,.jw-sales-card .jw-sales-role,.jw-sales-card .jw-sales-memory {display:flex;gap:10px;align-items:center!important;font-size:13px;flex-wrap:wrap}

@@ -27,6 +27,10 @@ qa/*
 !qa/bailian_check.py
 !qa/content_flows.py
 !qa/market_flows.py
+!qa/sales_flows.py
+!qa/growth_flows.py
+!qa/leadpool_flows.py
+!qa/verify_social_preview.py
 !qa/knowledge_flows.py
 !qa/release_parts.py
 !qa/presenter_flows.py

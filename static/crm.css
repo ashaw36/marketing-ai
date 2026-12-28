@@ -38,6 +38,13 @@
 }
 .crm .crm-filters { padding: 0 22px 19px }
 .crm .crm-search { display: flex; flex: 1 1 240px; min-width: 0; align-items: center; position: relative; margin: 0 }
+.crm .crm-source { flex: 0.7 1 170px }
+.crm .crm-bulk { padding: 8px 22px; border-top: 1px solid var(--line); background: #f9fcfa }
+.crm .crm-bulk[hidden], .crm .crm-bulk [hidden] { display: none }
+.crm .crm-bulk [data-selected] { margin-left: auto }
+.crm .crm-bulk :is(.btn,select) { padding: 5px 10px; margin: 0; font-size: 13px; min-height: 32px; width: auto }
+.crm .crm-scroll tbody tr.crm-picked { background: #effaf4 }
+.crm .crm-scroll .crm-high { padding: 8px 3px; margin: 0 }
 .crm .crm-search svg { position: absolute; left: 12px; color: var(--muted) }
 .crm .crm-filters .crm-search input[type=search] { width: 100%; min-width: 0; padding-left: 36px }
 .crm .crm-filters select, .crm .crm-search input, .crm .crm-compose select {
@@ -229,6 +236,9 @@
   .crm .crm-toolbar .btn, .crm .crm-pages .btn { padding-inline: 9px; font-size: 12px }
   .crm .crm-toolbar .btn svg[data-crm-icon] { display: none }
   .crm .crm-filters { padding: 0 15px 15px }
+  .crm .crm-bulk { padding: 9px 15px }
+  .crm .crm-bulk [data-selected] { margin-left: 0; gap: 6px }
+  .crm .crm-bulk :is(.btn,select) { font-size: 12px; padding-inline: 7px }
   .crm .crm-filters select { min-width: 0; max-width: 100%; flex: 1 1 110px }
   .crm .crm-search { flex-basis: 100% }
   .crm .crm-item, .crm .crm-inner .crm-item { gap: 8px; align-items: flex-start; flex-wrap: wrap }
